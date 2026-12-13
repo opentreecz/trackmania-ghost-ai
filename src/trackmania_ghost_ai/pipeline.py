@@ -118,14 +118,15 @@ def build_worker(cfg: Config) -> RolloutWorker:
     )
 
 
-def build_training(cfg: Config) -> TorchTrainingOffline:
-    """Create the training (offline) instance."""
+def build_training_cls(cfg: Config):
+    """Create the training factory expected by TMRL's ``Trainer``."""
     env_cls = make_env_cls(cfg)
     memory_cls = make_memory_cls(cfg)
     training_agent_cls = make_training_agent_cls(cfg)
     device = resolve_device(cfg.run.device)
 
-    return TorchTrainingOffline(
+    return _partial(
+        TorchTrainingOffline,
         env_cls=env_cls,
         memory_cls=memory_cls,
         training_agent_cls=training_agent_cls,
@@ -141,13 +142,13 @@ def build_training(cfg: Config) -> TorchTrainingOffline:
 
 def build_trainer(cfg: Config) -> Trainer:
     """Create the trainer (connects training loop to server)."""
-    training = build_training(cfg)
+    training_cls = build_training_cls(cfg)
     model_path = _trainer_model_path(cfg)
     checkpoint_path = _trainer_checkpoint_path(cfg)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     return Trainer(
-        training=training,
+        training_cls=training_cls,
         server_ip=cfg.networking.server_ip,
         server_port=cfg.networking.server_port,
         password=cfg.networking.password,
