@@ -59,3 +59,14 @@ def test_rtgym_config_resolves_interface_callable(monkeypatch):
     assert interface.keywords["gamepad"] is True
     assert not isinstance(interface, str)
 
+
+def test_rtgym_config_waits_on_done_like_tmrl(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+
+    cfg = Config()
+    rtgym_config = environment.make_rtgym_config(cfg)
+
+    assert rtgym_config["wait_on_done"] is True
+    assert rtgym_config["act_buf_len"] == cfg.environment.rtgym.act_buf_len
+    assert rtgym_config["ep_max_length"] == cfg.environment.rtgym.ep_max_length
+

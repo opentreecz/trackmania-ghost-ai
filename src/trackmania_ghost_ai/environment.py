@@ -11,10 +11,11 @@ from functools import partial as _partial
 from typing import Any
 
 import numpy as np
+import rtgym
 
 from tmrl.envs import GenericGymEnv
 
-from trackmania_ghost_ai.config import Config
+from trackmania_ghost_ai.config import Config, tmrl_interface_name
 
 logger = logging.getLogger(__name__)
 
@@ -43,14 +44,21 @@ def preprocess_obs(obs: tuple[np.ndarray, ...]) -> tuple[np.ndarray, ...]:
 
 def make_rtgym_config(cfg: Config) -> dict[str, Any]:
     """Build the rtgym configuration dict from project config."""
-    return {
-        "interface": resolve_tmrl_interface(cfg),
-        "time_step_duration": cfg.environment.rtgym.time_step_duration,
-        "start_obs_capture": cfg.environment.rtgym.start_obs_capture,
-        "act_buf_len": cfg.environment.rtgym.act_buf_len,
-        "benchmark": cfg.environment.rtgym.benchmark,
-        "ep_max_length": cfg.environment.rtgym.ep_max_length,
-    }
+    config = rtgym.DEFAULT_CONFIG_DICT.copy()
+    config.update(
+        {
+            "interface": resolve_tmrl_interface(cfg),
+            "time_step_duration": cfg.environment.rtgym.time_step_duration,
+            "start_obs_capture": cfg.environment.rtgym.start_obs_capture,
+            "act_buf_len": cfg.environment.rtgym.act_buf_len,
+            "benchmark": cfg.environment.rtgym.benchmark,
+            "ep_max_length": cfg.environment.rtgym.ep_max_length,
+            # As in TMRL's stock config: the interface's wait() releases the
+            # gamepad, restarts the race and closes the finish pop-up.
+            "wait_on_done": True,
+        }
+    )
+    return config
 
 
 def resolve_tmrl_interface(cfg: Config):
@@ -63,41 +71,23 @@ def resolve_tmrl_interface(cfg: Config):
 
     try:
         from tmrl.custom.tm.tm_gym_interfaces import (
-            TM2020Interface,
             TM2020InterfaceLidar,
             TM2020InterfaceLidarProgress,
         )
     except ImportError:  # pragma: no cover - compatibility with older tmrl
         from tmrl.custom.custom_gym_interfaces import (
-            TM2020Interface,
             TM2020InterfaceLidar,
             TM2020InterfaceLidarProgress,
         )
 
-    interface = cfg.environment.interface.strip().upper()
-    common_kwargs = {
-        "img_hist_len": cfg.environment.img_hist_len,
-        "gamepad": True,
-    }
-
-    if interface in {"TM20LIDAR", "TM2020LIDAR", "TM2020INTERFACELIDAR"}:
-        return _partial(TM2020InterfaceLidar, **common_kwargs)
-    if interface in {
-        "TM20LIDARPROGRESS",
-        "TM2020LIDARPROGRESS",
-        "TM2020INTERFACELIDARPROGRESS",
-    }:
-        return _partial(TM2020InterfaceLidarProgress, **common_kwargs)
-    if interface in {"TM20", "TM2020", "TM2020INTERFACE"}:
-        return _partial(
-            TM2020Interface,
-            **common_kwargs,
-            resize_to=(cfg.environment.window_width, cfg.environment.window_height),
-        )
-
-    raise ValueError(
-        f"Unknown TMRL interface '{cfg.environment.interface}'. "
-        "Supported values: TM20LIDAR, TM20LIDARProgress, TM20."
+    interface_cls = {
+        "TM20LIDAR": TM2020InterfaceLidar,
+        "TM20LIDARPROGRESS": TM2020InterfaceLidarProgress,
+    }[tmrl_interface_name(cfg.environment.interface)]
+    return _partial(
+        interface_cls,
+        img_hist_len=cfg.environment.img_hist_len,
+        gamepad=True,
     )
 
 

@@ -11,7 +11,7 @@ from functools import partial as _partial
 
 from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
 
-from trackmania_ghost_ai.config import Config
+from trackmania_ghost_ai.config import Config, tmrl_interface_name
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +30,9 @@ def make_memory_cls(cfg: Config):
         A ``functools.partial`` wrapping a TMRL memory ready for
         instantiation by the tmrl ``Trainer``.
     """
-    interface = cfg.environment.interface.strip().upper()
     memory_type = (
         MemoryTMLidarProgress
-        if interface in {
-            "TM20LIDARPROGRESS",
-            "TM2020LIDARPROGRESS",
-            "TM2020INTERFACELIDARPROGRESS",
-        }
+        if tmrl_interface_name(cfg.environment.interface) == "TM20LIDARPROGRESS"
         else MemoryTMLidar
     )
 

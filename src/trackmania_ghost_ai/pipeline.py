@@ -19,11 +19,15 @@ from tmrl.custom.custom_memories import (
     get_local_buffer_sample_lidar,
     get_local_buffer_sample_lidar_progress,
 )
+from tmrl.custom.tm.tm_preprocessors import (
+    obs_preprocessor_tm_lidar_act_in_obs,
+    obs_preprocessor_tm_lidar_progress_act_in_obs,
+)
 from tmrl.networking import Server, Trainer, RolloutWorker
 from tmrl.training_offline import TorchTrainingOffline
 
 from trackmania_ghost_ai.agent import make_training_agent_cls
-from trackmania_ghost_ai.config import Config
+from trackmania_ghost_ai.config import Config, tmrl_interface_name
 from trackmania_ghost_ai.environment import make_env_cls
 from trackmania_ghost_ai.memory import make_memory_cls
 from trackmania_ghost_ai.models import SquashedGaussianMLPActor
@@ -52,15 +56,21 @@ def _trainer_checkpoint_path(cfg: Config) -> Path:
     return _tmrl_data_dir() / "checkpoints" / f"{cfg.run.name}_t.tcpt"
 
 
+def _is_lidar_progress(cfg: Config) -> bool:
+    return tmrl_interface_name(cfg.environment.interface) == "TM20LIDARPROGRESS"
+
+
 def _sample_compressor(cfg: Config):
-    interface = cfg.environment.interface.strip().upper()
-    if interface in {
-        "TM20LIDARPROGRESS",
-        "TM2020LIDARPROGRESS",
-        "TM2020INTERFACELIDARPROGRESS",
-    }:
+    if _is_lidar_progress(cfg):
         return get_local_buffer_sample_lidar_progress
     return get_local_buffer_sample_lidar
+
+
+def _obs_preprocessor(cfg: Config):
+    """Flatten the LIDAR history, as TMRL's replay memory and compressor expect."""
+    if _is_lidar_progress(cfg):
+        return obs_preprocessor_tm_lidar_progress_act_in_obs
+    return obs_preprocessor_tm_lidar_act_in_obs
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +119,7 @@ def build_worker(cfg: Config) -> RolloutWorker:
         env_cls=env_cls,
         actor_module_cls=actor_cls,
         sample_compressor=_sample_compressor(cfg),
+        obs_preprocessor=_obs_preprocessor(cfg),
         device="cpu",
         model_path=str(model_path),
         model_path_history=str(_worker_model_history_path(cfg)),

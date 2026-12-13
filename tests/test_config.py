@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from trackmania_ghost_ai.config import Config, load_config
+from trackmania_ghost_ai.config import (
+    Config,
+    load_config,
+    sync_tmrl_config,
+    tmrl_interface_name,
+)
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -68,3 +74,64 @@ class TestConfigLoading:
         assert cfg.run.seed == 123
         # Other defaults should remain
         assert cfg.algorithm.gamma == 0.995
+
+
+class TestTmrlInterfaceName:
+    def test_aliases_are_normalised(self):
+        assert tmrl_interface_name("TM20LIDAR") == "TM20LIDAR"
+        assert tmrl_interface_name(" tm2020lidar ") == "TM20LIDAR"
+        assert tmrl_interface_name("TM20LidarProgress") == "TM20LIDARPROGRESS"
+
+    def test_image_interface_is_rejected(self):
+        with pytest.raises(ValueError, match="Supported values"):
+            tmrl_interface_name("TM20IMAGES")
+
+
+class TestSyncTmrlConfig:
+    """TMRL's stock config.json is the 256x128 image preset."""
+
+    @staticmethod
+    def _write_stock_config(path: Path) -> None:
+        path.write_text(
+            json.dumps(
+                {
+                    "RUN_NAME": "SAC_4_imgs_pretrained",
+                    "ENV": {
+                        "RTGYM_INTERFACE": "TM20IMAGES",
+                        "WINDOW_WIDTH": 256,
+                        "WINDOW_HEIGHT": 128,
+                        "IMG_HIST_LEN": 4,
+                        "RTGYM_CONFIG": {"wait_on_done": True},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_updates_interface_and_window(self, tmp_path):
+        path = tmp_path / "config.json"
+        self._write_stock_config(path)
+
+        changed = sync_tmrl_config(Config(), path)
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["ENV"]["RTGYM_INTERFACE"] == "TM20LIDAR"
+        assert data["ENV"]["WINDOW_WIDTH"] == 958
+        assert data["ENV"]["WINDOW_HEIGHT"] == 488
+        assert set(changed) == {"RTGYM_INTERFACE", "WINDOW_WIDTH", "WINDOW_HEIGHT"}
+        # Unrelated settings are preserved
+        assert data["RUN_NAME"] == "SAC_4_imgs_pretrained"
+        assert data["ENV"]["IMG_HIST_LEN"] == 4
+        assert data["ENV"]["RTGYM_CONFIG"] == {"wait_on_done": True}
+
+    def test_second_sync_is_a_no_op(self, tmp_path):
+        path = tmp_path / "config.json"
+        self._write_stock_config(path)
+        sync_tmrl_config(Config(), path)
+        before = path.read_text(encoding="utf-8")
+
+        assert sync_tmrl_config(Config(), path) == {}
+        assert path.read_text(encoding="utf-8") == before
+
+    def test_missing_file_is_skipped(self, tmp_path):
+        assert sync_tmrl_config(Config(), tmp_path / "missing.json") == {}

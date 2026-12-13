@@ -11,7 +11,7 @@ import logging
 import sys
 import time
 
-from trackmania_ghost_ai.config import load_config
+from trackmania_ghost_ai.config import load_config, sync_tmrl_config
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -72,6 +72,7 @@ def train() -> None:
     _setup_logging(args.verbose)
 
     cfg = load_config(args.config)
+    sync_tmrl_config(cfg)
     use_local = cfg.networking.local_mode if args.local is None else args.local
 
     if use_local:
@@ -136,6 +137,7 @@ def worker() -> None:
     _setup_logging(args.verbose)
 
     cfg = load_config(args.config)
+    sync_tmrl_config(cfg)
 
     from trackmania_ghost_ai.pipeline import build_worker
 
@@ -168,6 +170,7 @@ def evaluate() -> None:
     _setup_logging(args.verbose)
 
     cfg = load_config(args.config)
+    sync_tmrl_config(cfg)
 
     from trackmania_ghost_ai.pipeline import build_worker
 
