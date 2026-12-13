@@ -232,7 +232,7 @@ foreach ($mapDir in (Get-TrackmaniaMapsDirs)) {
     }
 }
 if (-not $mapFound) {
-    Add-CheckResult "WARN" "No tmrl-*.Map.Gbx maps found in Trackmania\Maps\My Maps (re-run scripts\windows\setup.cmd)"
+    Add-CheckResult "WARN" "No tmrl-*.Map.Gbx maps found in Trackmania\Maps\My Maps or Downloaded (re-run scripts\windows\setup.cmd)"
 }
 
 # -----------------------------------------------------------------------------

@@ -38,7 +38,7 @@ This automatically:
   installs the **ViGEmBus** virtual gamepad driver — accept the driver prompt)
 - Copies `TMRL_GrabData` into `%USERPROFILE%\OpenplanetNext\Plugins\`
 - Copies `tmrl-test.Map.Gbx` and `tmrl-train.Map.Gbx` into your real Windows 11
-  `Documents\Trackmania\Maps\My Maps\` folder (handles OneDrive folder
+  `Documents\Trackmania\Maps\My Maps\` and `Maps\Downloaded\` folders (handles OneDrive folder
   redirection automatically)
 
 ### 3. Verify your Windows 11 environment

@@ -274,15 +274,17 @@ function Get-RealDocumentsPath {
 function Get-TrackmaniaMapsDirs {
     $dirs = New-Object System.Collections.Generic.List[string]
     $realDocs = Get-RealDocumentsPath
-    $primary = Join-Paths @($realDocs, "Trackmania", "Maps", "My Maps")
-    $dirs.Add($primary)
+    foreach ($leaf in @("My Maps", "Downloaded")) {
+        $dirs.Add((Join-Paths @($realDocs, "Trackmania", "Maps", $leaf)))
+    }
 
     # On Windows 11 with OneDrive backup enabled, MyDocuments may differ from
     # %USERPROFILE%\Documents. Include both if different so Trackmania finds maps.
     $profileDocs = Join-Path $env:USERPROFILE "Documents"
     if ($profileDocs.TrimEnd('\').ToLowerInvariant() -ne $realDocs.TrimEnd('\').ToLowerInvariant()) {
-        $secondary = Join-Paths @($profileDocs, "Trackmania", "Maps", "My Maps")
-        $dirs.Add($secondary)
+        foreach ($leaf in @("My Maps", "Downloaded")) {
+            $dirs.Add((Join-Paths @($profileDocs, "Trackmania", "Maps", $leaf)))
+        }
     }
     return $dirs.ToArray()
 }
@@ -767,7 +769,7 @@ function Write-InGameChecklist {
     Write-Host "In-Game TrackMania 2020 Checklist (required for TM20LIDAR):" -ForegroundColor Yellow
     Write-Host "  1. Settings -> Graphics -> Display: Windowed mode (NOT Fullscreen/Borderless)"
     Write-Host "  2. Window size & position: ${Width}x${Height} at top-left (0, 0) [do NOT minimize]"
-    Write-Host "  3. Load map: Play -> Local -> My Maps -> tmrl-test (or tmrl-train)"
+    Write-Host "  3. Load map: Play -> Local -> My Maps/Downloaded -> tmrl-test (or tmrl-train)"
     Write-Host "  4. Press [3] for cockpit view"
     Write-Host "  5. Press [Alt+C] to hide the car model"
     Write-Host "  6. Press [F3] -> Developer -> (Re)load plugin -> TMRL Grab Data"
