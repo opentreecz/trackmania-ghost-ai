@@ -111,8 +111,19 @@ except Exception:
 print(json.dumps(info))
 '@
 
-    $pyCheckOutput = & $venvPython -c $pyCheckCode 2>&1
-    if ($LASTEXITCODE -eq 0 -and $pyCheckOutput) {
+    $pyCheckScript = Join-Path $env:TEMP ("trackmania-ghost-ai-check-{0}.py" -f ([guid]::NewGuid().ToString("N")))
+    $pyCheckOutput = $null
+    $pyCheckExitCode = 1
+    try {
+        Set-Content -LiteralPath $pyCheckScript -Value $pyCheckCode -Encoding ASCII
+        $pyCheckOutput = & $venvPython $pyCheckScript 2>&1
+        $pyCheckExitCode = $LASTEXITCODE
+    } finally {
+        if (Test-Path -LiteralPath $pyCheckScript) {
+            Remove-Item -LiteralPath $pyCheckScript -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($pyCheckExitCode -eq 0 -and $pyCheckOutput) {
         try {
             $rawJson = ($pyCheckOutput | Select-Object -Last 1).ToString()
             $info = $rawJson | ConvertFrom-Json -ErrorAction Stop
