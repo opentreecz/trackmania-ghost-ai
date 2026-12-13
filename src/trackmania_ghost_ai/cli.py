@@ -44,23 +44,49 @@ def _base_parser(description: str) -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 
 
-def train() -> None:
-    """Run the full training pipeline (server + worker + trainer)."""
+def _build_train_parser() -> argparse.ArgumentParser:
     parser = _base_parser("Train the Trackmania Ghost AI agent")
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--local",
+        dest="local",
         action="store_true",
-        default=True,
-        help="Run all components in one process (default: True)",
+        default=None,
+        help="Run server, worker, and trainer in one process",
     )
+    mode_group.add_argument(
+        "--trainer-only",
+        "--no-local",
+        dest="local",
+        action="store_false",
+        help="Run only the trainer and connect to an external tm-server",
+    )
+    return parser
+
+
+def train() -> None:
+    """Run the training pipeline (all-in-one local mode or trainer-only)."""
+    parser = _build_train_parser()
     args = parser.parse_args()
     _setup_logging(args.verbose)
 
     cfg = load_config(args.config)
+    use_local = cfg.networking.local_mode if args.local is None else args.local
 
-    from trackmania_ghost_ai.pipeline import run_local
+    if use_local:
+        from trackmania_ghost_ai.pipeline import run_local
 
-    run_local(cfg)
+        run_local(cfg)
+    else:
+        from trackmania_ghost_ai.pipeline import build_trainer
+
+        trainer = build_trainer(cfg)
+        logging.getLogger(__name__).info(
+            "Trainer connecting to %s:%d ...",
+            cfg.networking.server_ip,
+            cfg.networking.server_port,
+        )
+        trainer.run()
 
 
 # ---------------------------------------------------------------------------

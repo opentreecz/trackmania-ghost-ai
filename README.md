@@ -40,8 +40,16 @@ trackmania-ghost-ai/
 ├── configs/
 │   └── training.yaml          # All hyperparameters and settings
 ├── scripts/
-│   ├── train.sh               # Launch training (all-in-one)
-│   └── setup_tmrl.sh          # First-time tmrl/TmrlData setup
+│   ├── train.sh               # Launch training (Linux/macOS)
+│   ├── setup_tmrl.sh          # First-time tmrl/TmrlData setup (Linux/macOS)
+│   └── windows/               # Windows 11 PowerShell (.ps1) & CMD (.cmd) scripts
+│       ├── setup.cmd          # Full Windows 11 setup (.venv, CUDA, tmrl, plugin, maps)
+│       ├── check_env.cmd      # Pre-flight environment & window geometry check
+│       ├── launch_trackmania.cmd # Launch & snap TM2020 to (0,0) 958x488
+│       ├── record_reward.cmd  # Record reward trajectory (reward.pkl)
+│       ├── train.cmd          # Train (Local / Split tabs / Server / Trainer / Worker)
+│       ├── evaluate.cmd       # Watch / evaluate trained agent
+│       └── start_all.cmd      # One-command TM2020 + Ghost AI launcher
 ├── src/
 │   └── trackmania_ghost_ai/
 │       ├── __init__.py
@@ -84,7 +92,26 @@ source .venv/bin/activate   # Linux/macOS
 pip install -e ".[dev]"
 ```
 
-### First-time tmrl setup
+### Windows 11 Quick Start
+
+On Windows 11, use the scripts in [`scripts/windows/`](scripts/windows/) (see
+[Platform: Windows](docs/tutorials/09-platform-windows.md) for all flags):
+
+```cmd
+:: 1. First-time setup (.venv, PyTorch CUDA, tmrl, OpenPlanet plugin, maps)
+scripts\windows\setup.cmd -InstallVcRedist -InstallOpenPlanet
+
+:: 2. Verify installation
+scripts\windows\check_env.cmd
+
+:: 3. Launch TrackMania 2020 (snapped to 0,0 at 958x488) and record reward lap
+scripts\windows\start_all.cmd -Action RecordReward
+
+:: 4. Launch TrackMania 2020 + start Ghost AI training
+scripts\windows\start_all.cmd
+```
+
+### First-time tmrl setup (Linux/macOS)
 
 tmrl stores its runtime data in `~/TmrlData/`. Run the setup helper:
 

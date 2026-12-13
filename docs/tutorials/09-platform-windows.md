@@ -1,10 +1,98 @@
-# Platform Guide: Windows
+# Platform Guide: Windows 11
 
-Native Windows setup for all three components: worker, server, and trainer.
+Native Windows 11 setup and automated runner scripts for TrackMania 2020 and
+all three Trackmania Ghost AI components: worker, server, and trainer.
 
 ---
 
-## Full Setup (Worker + Trainer on One Machine)
+## Quick Start (Automated Windows 11 Scripts)
+
+All Windows 11 scripts live in `scripts\windows\`. Each PowerShell script
+(`.ps1`) has a matching `.cmd` wrapper that bypasses Windows 11's default
+PowerShell ExecutionPolicy so you can run it from Command Prompt, PowerShell,
+or by double-clicking it in Explorer.
+
+### 1. Prerequisites
+
+1. Install **TrackMania 2020** (free Starter Access via Steam, Ubisoft Connect,
+   or Epic Games) and launch it once.
+2. Install **Python 3.10+**:
+   ```powershell
+   winget install Python.Python.3.11
+   ```
+3. Install **Visual C++ Redistributable x64** and **OpenPlanet** (either
+   manually or via `setup.cmd` flags below).
+
+### 2. Run one-time setup
+
+```cmd
+scripts\windows\setup.cmd -InstallVcRedist -InstallOpenPlanet
+```
+
+This automatically:
+- Checks Visual C++ Redistributable x64, TrackMania 2020, and OpenPlanet
+- Creates `.venv` and installs CUDA-enabled PyTorch if an NVIDIA GPU is detected
+  (pass `-CpuOnly` to force CPU)
+- Installs `trackmania-ghost-ai` (`pip install -e ".[dev]"`) and `pywin32`
+- Runs `python -m tmrl --install` (creates `%USERPROFILE%\TmrlData\` and
+  installs the **ViGEmBus** virtual gamepad driver — accept the driver prompt)
+- Copies `TMRL_GrabData` into `%USERPROFILE%\OpenplanetNext\Plugins\`
+- Copies `tmrl-test.Map.Gbx` and `tmrl-train.Map.Gbx` into your real Windows 11
+  `Documents\Trackmania\Maps\My Maps\` folder (handles OneDrive folder
+  redirection automatically)
+
+### 3. Verify your Windows 11 environment
+
+```cmd
+scripts\windows\check_env.cmd
+```
+
+### 4. Launch TrackMania 2020 & Ghost AI
+
+```cmd
+:: Launch & position TM2020 to (0, 0) at 958x488, then start training
+scripts\windows\start_all.cmd
+
+:: Or step-by-step:
+scripts\windows\launch_trackmania.cmd
+scripts\windows\record_reward.cmd
+scripts\windows\train.cmd
+```
+
+### Available Windows 11 Scripts
+
+| Script | Description |
+|--------|-------------|
+| `scripts\windows\setup.cmd` / `.ps1` | Complete first-time setup (`.venv`, CUDA PyTorch, `tmrl --install`, OpenPlanet plugin, maps) |
+| `scripts\windows\check_env.cmd` / `.ps1` | Pre-flight diagnostics (Python, CUDA, ViGEmBus, OpenPlanet, maps, live window geometry; pass `-RunTmrlCheck` for live LIDAR check) |
+| `scripts\windows\launch_trackmania.cmd` / `.ps1` | Auto-detects & launches TrackMania 2020 (Steam/Ubisoft/Epic/`-GamePath`), DPI-aware resize & move to `(0, 0)` `958x488`, focuses window (`-RepositionOnly` to snap an open window) |
+| `scripts\windows\record_reward.cmd` / `.ps1` | Focuses TrackMania and runs `python -m tmrl --record-reward` to create `reward.pkl` |
+| `scripts\windows\train.cmd` / `.ps1` | Runs training in `-Mode Local` (default), `Split` (3 Windows Terminal tabs: Server / Trainer / Worker), `Server`, `Trainer`, `Worker`, or `WslWorker`, with automatic game focus |
+| `scripts\windows\evaluate.cmd` / `.ps1` | Watches the trained AI drive via `tm-evaluate` (`-Weights`, `-Episodes`) or standalone `python -m tmrl --test` (`-Standalone`) |
+| `scripts\windows\start_all.cmd` / `.ps1` | One-command launcher that opens & positions TrackMania 2020 and then starts `Train`, `Evaluate`, `RecordReward`, or `CheckEnv` (`-Action`) |
+
+#### Common Examples
+
+```cmd
+:: Launch TM2020 and train with Server / Trainer / Worker in 3 Windows Terminal tabs
+scripts\windows\start_all.cmd -Action Train -Mode Split -VerboseLogs
+
+:: Launch TM2020 and watch the trained AI drive (standalone tmrl test mode)
+scripts\windows\start_all.cmd -Action Evaluate -Standalone
+
+:: Evaluate a specific checkpoint for 10 episodes
+scripts\windows\evaluate.cmd -Weights checkpoints\ghost-ai-default_epoch0200.pt -Episodes 10
+
+:: Reposition an already-running TrackMania window to (0, 0) 958x488
+scripts\windows\launch_trackmania.cmd -RepositionOnly
+
+:: Run only the Windows worker when Server + Trainer run in WSL2
+scripts\windows\train.cmd -Mode WslWorker -PositionGame
+```
+
+---
+
+## Manual Setup (Step-by-Step Reference)
 
 ### 1. Install TrackMania 2020
 
