@@ -170,13 +170,13 @@ def run_local(cfg: Config) -> None:
     logger.info("Starting local training pipeline (all-in-one) ...")
 
     server = build_server(cfg)
+    logger.debug("Server initialized: %s", type(server).__name__)
+    # TMRL 0.7.x starts the relay server during Server construction.
+    # Keep ``server`` referenced in this scope and give the relay time to bind.
+    time.sleep(1.0)
+
     worker = build_worker(cfg)
     trainer = build_trainer(cfg)
-
-    # Start server in background
-    server_thread = threading.Thread(target=server.run, daemon=True)
-    server_thread.start()
-    time.sleep(1.0)  # give server time to bind
 
     # Start worker in background
     worker_thread = threading.Thread(

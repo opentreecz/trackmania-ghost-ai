@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 
 from trackmania_ghost_ai.config import load_config
 
@@ -106,9 +107,15 @@ def server() -> None:
 
     srv = build_server(cfg)
     logging.getLogger(__name__).info(
-        "Server listening on port %d ...", cfg.networking.server_port
+        "Server listening on port %d (%s) ...",
+        cfg.networking.server_port,
+        type(srv).__name__,
     )
-    srv.run()
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        logging.getLogger(__name__).info("Server stopped.")
 
 
 # ---------------------------------------------------------------------------
