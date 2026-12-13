@@ -27,6 +27,27 @@ from trackmania_ghost_ai.models import SquashedGaussianMLPActor
 logger = logging.getLogger(__name__)
 
 
+def _tmrl_data_dir() -> Path:
+    """Return TMRL's runtime data directory."""
+    return Path.home() / "TmrlData"
+
+
+def _worker_model_path(cfg: Config) -> Path:
+    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}.tmod"
+
+
+def _trainer_model_path(cfg: Config) -> Path:
+    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}_t.tmod"
+
+
+def _worker_model_history_path(cfg: Config) -> Path:
+    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}_"
+
+
+def _trainer_checkpoint_path(cfg: Config) -> Path:
+    return _tmrl_data_dir() / "checkpoints" / f"{cfg.run.name}_t.tcpt"
+
+
 # ---------------------------------------------------------------------------
 # Device selection
 # ---------------------------------------------------------------------------
@@ -61,6 +82,8 @@ def build_server(cfg: Config) -> Server:
 def build_worker(cfg: Config) -> RolloutWorker:
     """Create a rollout worker (data collector)."""
     env_cls = make_env_cls(cfg)
+    model_path = _worker_model_path(cfg)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
 
     actor_cls = _partial(
         SquashedGaussianMLPActor,
@@ -72,6 +95,8 @@ def build_worker(cfg: Config) -> RolloutWorker:
         actor_module_cls=actor_cls,
         sample_compressor=None,
         device="cpu",
+        model_path=str(model_path),
+        model_path_history=str(_worker_model_history_path(cfg)),
         server_ip=cfg.networking.server_ip,
         server_port=cfg.networking.server_port,
         password=cfg.networking.password,
@@ -102,11 +127,17 @@ def build_training(cfg: Config) -> TorchTrainingOffline:
 def build_trainer(cfg: Config) -> Trainer:
     """Create the trainer (connects training loop to server)."""
     training = build_training(cfg)
+    model_path = _trainer_model_path(cfg)
+    checkpoint_path = _trainer_checkpoint_path(cfg)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     return Trainer(
         training=training,
         server_ip=cfg.networking.server_ip,
         server_port=cfg.networking.server_port,
         password=cfg.networking.password,
+        model_path=str(model_path),
+        checkpoint_path=str(checkpoint_path),
     )
 
 
