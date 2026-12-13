@@ -160,6 +160,24 @@ print(json.dumps(info))
         } else {
             Add-CheckResult "WARN" "PyTorch CUDA not available (training will run on CPU; re-run setup.cmd on an NVIDIA GPU machine)"
         }
+
+        $vgamepadVersion = $info.packages.vgamepad
+        if ($vgamepadVersion -and -not ($vgamepadVersion.ToString().StartsWith("MISSING:"))) {
+            # TMRL drives the car through a virtual Xbox 360 controller; create one the same way.
+            $padOutput = & $venvPython -c "import vgamepad; vgamepad.VX360Gamepad()" 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                Add-CheckResult "OK" "Virtual Xbox 360 controller can be created (vgamepad + ViGEmBus)"
+            } else {
+                Add-CheckResult "FAIL" "Cannot create a virtual Xbox 360 controller: $($padOutput | Select-Object -Last 1)"
+                if ("$padOutput" -match "TARGET_NOT_PLUGGED_IN") {
+                    $osName = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
+                    $xusbInf = Join-Path $env:WINDIR "INF\xusb22.inf"
+                    Write-Info "ViGEmBus is installed, but Windows could not start the virtual controller."
+                    Write-Info "OS: $osName | Xbox 360 controller driver present ($xusbInf): $(Test-Path -LiteralPath $xusbInf)"
+                    Write-Info "Fix: see Troubleshooting in docs\tutorials\09-platform-windows.md"
+                }
+            }
+        }
     }
 
     foreach ($cmdName in @("tm-train", "tm-server", "tm-worker", "tm-evaluate")) {

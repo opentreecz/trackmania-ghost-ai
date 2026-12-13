@@ -40,6 +40,17 @@ def _base_parser(description: str) -> argparse.ArgumentParser:
     return parser
 
 
+def _require_virtual_gamepad() -> None:
+    """Exit with a clear error, before anything starts, if TMRL can't drive the car."""
+    from trackmania_ghost_ai.environment import check_virtual_gamepad
+
+    try:
+        check_virtual_gamepad()
+    except RuntimeError as exc:
+        logging.getLogger(__name__).error("%s", exc)
+        sys.exit(1)
+
+
 # ---------------------------------------------------------------------------
 # tm-train
 # ---------------------------------------------------------------------------
@@ -76,6 +87,8 @@ def train() -> None:
     use_local = cfg.networking.local_mode if args.local is None else args.local
 
     if use_local:
+        _require_virtual_gamepad()
+
         from trackmania_ghost_ai.pipeline import run_local
 
         run_local(cfg)
@@ -138,6 +151,7 @@ def worker() -> None:
 
     cfg = load_config(args.config)
     sync_tmrl_config(cfg)
+    _require_virtual_gamepad()
 
     from trackmania_ghost_ai.pipeline import build_worker
 
@@ -171,6 +185,7 @@ def evaluate() -> None:
 
     cfg = load_config(args.config)
     sync_tmrl_config(cfg)
+    _require_virtual_gamepad()
 
     from trackmania_ghost_ai.pipeline import build_worker
 

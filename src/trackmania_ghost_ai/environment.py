@@ -7,6 +7,7 @@ Provides helper functions to set up the ``GenericGymEnv`` with the correct
 from __future__ import annotations
 
 import logging
+import sys
 from functools import partial as _partial
 from typing import Any
 
@@ -89,6 +90,43 @@ def resolve_tmrl_interface(cfg: Config):
         img_hist_len=cfg.environment.img_hist_len,
         gamepad=True,
     )
+
+
+_VIGEM_HINTS = {
+    "VIGEM_ERROR_BUS_NOT_FOUND": "The ViGEmBus driver is not installed.",
+    "VIGEM_ERROR_TARGET_NOT_PLUGGED_IN": (
+        "ViGEmBus is installed, but Windows could not start the virtual "
+        "controller. This usually means the Xbox 360 controller driver "
+        "(xusb22) is missing, as on Windows Server."
+    ),
+}
+
+
+def check_virtual_gamepad() -> None:
+    """Fail fast if TMRL cannot create its virtual Xbox 360 controller.
+
+    TMRL creates the controller on the first ``reset()``, inside rtgym's
+    background thread.  If that fails, ``reset()`` blocks forever and training
+    hangs instead of exiting, so the same steps are run here up front.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import vgamepad
+
+        # The pad is unplugged again as soon as it is garbage-collected.
+        vgamepad.VX360Gamepad()
+    except Exception as exc:
+        hints = [hint for code, hint in _VIGEM_HINTS.items() if code in str(exc)]
+        raise RuntimeError(
+            " ".join(
+                [
+                    f"Cannot create TMRL's virtual Xbox 360 controller ({exc}).",
+                    *hints,
+                    "Run scripts\\windows\\check_env.cmd for details.",
+                ]
+            )
+        ) from exc
 
 
 def make_env_cls(cfg: Config):

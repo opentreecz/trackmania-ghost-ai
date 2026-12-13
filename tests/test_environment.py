@@ -6,6 +6,8 @@ import importlib
 import sys
 import types
 
+import pytest
+
 from trackmania_ghost_ai.config import Config
 
 
@@ -69,4 +71,51 @@ def test_rtgym_config_waits_on_done_like_tmrl(monkeypatch):
     assert rtgym_config["wait_on_done"] is True
     assert rtgym_config["act_buf_len"] == cfg.environment.rtgym.act_buf_len
     assert rtgym_config["ep_max_length"] == cfg.environment.rtgym.ep_max_length
+
+
+def _install_fake_vgamepad(monkeypatch, error=None):
+    created = []
+
+    class VX360Gamepad:
+        def __init__(self):
+            if error is not None:
+                raise error
+            created.append(self)
+
+    module = types.ModuleType("vgamepad")
+    module.VX360Gamepad = VX360Gamepad
+    monkeypatch.setitem(sys.modules, "vgamepad", module)
+    return created
+
+
+def test_virtual_gamepad_check_creates_a_pad(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+    created = _install_fake_vgamepad(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    environment.check_virtual_gamepad()
+
+    assert len(created) == 1
+
+
+def test_virtual_gamepad_check_explains_missing_xbox_driver(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+    _install_fake_vgamepad(
+        monkeypatch, RuntimeError("Error: VIGEM_ERROR_TARGET_NOT_PLUGGED_IN")
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(RuntimeError, match="VIGEM_ERROR_TARGET_NOT_PLUGGED_IN") as excinfo:
+        environment.check_virtual_gamepad()
+
+    assert "Xbox 360 controller driver (xusb22) is missing" in str(excinfo.value)
+    assert "check_env.cmd" in str(excinfo.value)
+
+
+def test_virtual_gamepad_check_is_skipped_off_windows(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+    _install_fake_vgamepad(monkeypatch, RuntimeError("must not be created"))
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    environment.check_virtual_gamepad()
 
