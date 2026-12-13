@@ -271,7 +271,7 @@ if (-not $SkipTmrlInit) {
         $tmrlConfigForFallback = Join-Paths @($tmrlDataDirForFallback, "config", "config.json")
         if (Test-Path -LiteralPath $tmrlConfigForFallback) {
             Write-Info "TmrlData config already exists; skipping resource fallback and checking tmrl import..."
-            & $venvPython -c "import tmrl; print('tmrl version:', tmrl.__version__)"
+            & $venvPython -c "import importlib.metadata as md; import tmrl; print('tmrl import OK; package version:', md.version('tmrl'))"
             if ($LASTEXITCODE -ne 0) {
                 Write-Warn "tmrl import failed even though TmrlData config exists."
             }
@@ -280,7 +280,7 @@ if (-not $SkipTmrlInit) {
             $fallbackSucceeded = Initialize-TmrlDataFromResourcesZip -TmrlDataDir $tmrlDataDirForFallback -ResourcesUrl $tmrlResourcesUrl
             if ($fallbackSucceeded) {
                 Write-Info "Checking tmrl import after fallback initialisation..."
-                & $venvPython -c "import tmrl; print('tmrl version:', tmrl.__version__)"
+                & $venvPython -c "import importlib.metadata as md; import tmrl; print('tmrl import OK; package version:', md.version('tmrl'))"
                 if ($LASTEXITCODE -ne 0) {
                     Write-Warn "tmrl import still failed after fallback resource initialization."
                 }
