@@ -68,19 +68,39 @@ if (Test-Path -LiteralPath $venvPython) {
     Add-VenvToPath
 
     $pyCheckCode = @'
-import json, sys
+import importlib.metadata as metadata
+import importlib.util
+import json
+import sys
+
 info = {
     "python": "%d.%d.%d" % sys.version_info[:3],
     "packages": {},
     "cuda": False,
     "gpu": None,
 }
-for mod in ["tmrl", "torch", "numpy", "gymnasium", "rtgym", "yaml", "vgamepad", "win32gui", "trackmania_ghost_ai"]:
+
+modules = {
+    "tmrl": "tmrl",
+    "torch": "torch",
+    "numpy": "numpy",
+    "gymnasium": "gymnasium",
+    "rtgym": "rtgym",
+    "yaml": "PyYAML",
+    "vgamepad": "vgamepad",
+    "win32gui": "pywin32",
+    "trackmania_ghost_ai": "trackmania-ghost-ai",
+}
+
+for mod, dist in modules.items():
+    if importlib.util.find_spec(mod) is None:
+        info["packages"][mod] = "MISSING: module not importable"
+        continue
     try:
-        m = __import__(mod)
-        info["packages"][mod] = getattr(m, "__version__", "installed")
-    except Exception as e:
-        info["packages"][mod] = f"MISSING: {e}"
+        info["packages"][mod] = metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        info["packages"][mod] = "installed"
+
 try:
     import torch
     info["cuda"] = bool(torch.cuda.is_available())
@@ -91,9 +111,26 @@ except Exception:
 print(json.dumps(info))
 '@
 
-    $rawJson = & $venvPython -c $pyCheckCode 2>$null
-    if ($LASTEXITCODE -eq 0 -and $rawJson) {
-        $info = $rawJson | ConvertFrom-Json
+    $pyCheckOutput = & $venvPython -c $pyCheckCode 2>&1
+    if ($LASTEXITCODE -eq 0 -and $pyCheckOutput) {
+        try {
+            $rawJson = ($pyCheckOutput | Select-Object -Last 1).ToString()
+            $info = $rawJson | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            Add-CheckResult "FAIL" "Failed to parse package query output: $_"
+            $info = $null
+        }
+    } else {
+        $details = ($pyCheckOutput | Select-Object -First 1)
+        if ($details) {
+            Add-CheckResult "FAIL" "Failed to query packages in .venv: $details"
+        } else {
+            Add-CheckResult "FAIL" "Failed to query packages in .venv"
+        }
+        $info = $null
+    }
+
+    if ($info) {
         Add-CheckResult "OK" "Python version: $($info.python)"
 
         foreach ($pkg in @("tmrl", "torch", "numpy", "gymnasium", "rtgym", "yaml", "vgamepad", "win32gui", "trackmania_ghost_ai")) {
@@ -112,8 +149,6 @@ print(json.dumps(info))
         } else {
             Add-CheckResult "WARN" "PyTorch CUDA not available (training will run on CPU; re-run setup.cmd on an NVIDIA GPU machine)"
         }
-    } else {
-        Add-CheckResult "FAIL" "Failed to query packages in .venv"
     }
 
     foreach ($cmdName in @("tm-train", "tm-server", "tm-worker", "tm-evaluate")) {
