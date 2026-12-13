@@ -15,6 +15,10 @@ from typing import Any
 
 import torch
 
+from tmrl.custom.custom_memories import (
+    get_local_buffer_sample_lidar,
+    get_local_buffer_sample_lidar_progress,
+)
 from tmrl.networking import Server, Trainer, RolloutWorker
 from tmrl.training_offline import TorchTrainingOffline
 
@@ -46,6 +50,17 @@ def _worker_model_history_path(cfg: Config) -> Path:
 
 def _trainer_checkpoint_path(cfg: Config) -> Path:
     return _tmrl_data_dir() / "checkpoints" / f"{cfg.run.name}_t.tcpt"
+
+
+def _sample_compressor(cfg: Config):
+    interface = cfg.environment.interface.strip().upper()
+    if interface in {
+        "TM20LIDARPROGRESS",
+        "TM2020LIDARPROGRESS",
+        "TM2020INTERFACELIDARPROGRESS",
+    }:
+        return get_local_buffer_sample_lidar_progress
+    return get_local_buffer_sample_lidar
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +108,7 @@ def build_worker(cfg: Config) -> RolloutWorker:
     return RolloutWorker(
         env_cls=env_cls,
         actor_module_cls=actor_cls,
-        sample_compressor=None,
+        sample_compressor=_sample_compressor(cfg),
         device="cpu",
         model_path=str(model_path),
         model_path_history=str(_worker_model_history_path(cfg)),
