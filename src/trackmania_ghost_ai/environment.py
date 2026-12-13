@@ -44,13 +44,61 @@ def preprocess_obs(obs: tuple[np.ndarray, ...]) -> tuple[np.ndarray, ...]:
 def make_rtgym_config(cfg: Config) -> dict[str, Any]:
     """Build the rtgym configuration dict from project config."""
     return {
-        "interface": cfg.environment.interface,
+        "interface": resolve_tmrl_interface(cfg),
         "time_step_duration": cfg.environment.rtgym.time_step_duration,
         "start_obs_capture": cfg.environment.rtgym.start_obs_capture,
         "act_buf_len": cfg.environment.rtgym.act_buf_len,
         "benchmark": cfg.environment.rtgym.benchmark,
         "ep_max_length": cfg.environment.rtgym.ep_max_length,
     }
+
+
+def resolve_tmrl_interface(cfg: Config):
+    """Resolve the configured TMRL interface name to the callable rtgym expects.
+
+    ``rtgym`` expects ``config["interface"]`` to be a class/callable, not a
+    string.  The project config keeps a readable string alias, which is mapped
+    here to the corresponding TMRL interface class with project defaults.
+    """
+
+    try:
+        from tmrl.custom.tm.tm_gym_interfaces import (
+            TM2020Interface,
+            TM2020InterfaceLidar,
+            TM2020InterfaceLidarProgress,
+        )
+    except ImportError:  # pragma: no cover - compatibility with older tmrl
+        from tmrl.custom.custom_gym_interfaces import (
+            TM2020Interface,
+            TM2020InterfaceLidar,
+            TM2020InterfaceLidarProgress,
+        )
+
+    interface = cfg.environment.interface.strip().upper()
+    common_kwargs = {
+        "img_hist_len": cfg.environment.img_hist_len,
+        "gamepad": True,
+    }
+
+    if interface in {"TM20LIDAR", "TM2020LIDAR", "TM2020INTERFACELIDAR"}:
+        return _partial(TM2020InterfaceLidar, **common_kwargs)
+    if interface in {
+        "TM20LIDARPROGRESS",
+        "TM2020LIDARPROGRESS",
+        "TM2020INTERFACELIDARPROGRESS",
+    }:
+        return _partial(TM2020InterfaceLidarProgress, **common_kwargs)
+    if interface in {"TM20", "TM2020", "TM2020INTERFACE"}:
+        return _partial(
+            TM2020Interface,
+            **common_kwargs,
+            resize_to=(cfg.environment.window_width, cfg.environment.window_height),
+        )
+
+    raise ValueError(
+        f"Unknown TMRL interface '{cfg.environment.interface}'. "
+        "Supported values: TM20LIDAR, TM20LIDARProgress, TM20."
+    )
 
 
 def make_env_cls(cfg: Config):
