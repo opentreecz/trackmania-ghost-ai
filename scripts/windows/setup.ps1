@@ -20,6 +20,82 @@ $projectRoot = Get-ProjectRoot
 Write-Banner "Trackmania Ghost AI - Windows 11 Setup"
 Write-Info "Project root: $projectRoot"
 
+$tmrlResourcesUrl = "https://github.com/trackmania-rl/tmrl/releases/download/v0.6.0/resources.zip"
+
+function Initialize-TmrlDataFromResourcesZip {
+    param(
+        [Parameter(Mandatory = $true)][string]$TmrlDataDir,
+        [Parameter(Mandatory = $true)][string]$ResourcesUrl
+    )
+
+    $zipPath = Join-Path $env:TEMP ("tmrl-resources-{0}.zip" -f ([guid]::NewGuid().ToString("N")))
+
+    try {
+        Write-Info "Downloading TMRL resources with Windows networking stack..."
+        try {
+            Invoke-WebRequest -Uri $ResourcesUrl -OutFile $zipPath -UseBasicParsing
+        } catch {
+            $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+            if (-not $curl) {
+                throw
+            }
+            Write-Warn "Invoke-WebRequest failed: $_"
+            Write-Info "Retrying download with curl.exe..."
+            & $curl.Source -L $ResourcesUrl -o $zipPath
+            if ($LASTEXITCODE -ne 0) {
+                throw "curl.exe exited with code $LASTEXITCODE"
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "Downloaded resources archive was not created: $zipPath"
+        }
+
+        if (Test-Path -LiteralPath $TmrlDataDir) {
+            Write-Info "Removing incomplete TmrlData directory: $TmrlDataDir"
+            Remove-Item -LiteralPath $TmrlDataDir -Recurse -Force
+        }
+
+        $folders = @("checkpoints", "dataset", "reward", "weights", "config")
+        foreach ($folder in $folders) {
+            New-Item -ItemType Directory -Path (Join-Path $TmrlDataDir $folder) -Force | Out-Null
+        }
+
+        Write-Info "Extracting TMRL resources to $TmrlDataDir ..."
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $TmrlDataDir -Force
+
+        $resourcesDir = Join-Path $TmrlDataDir "resources"
+        $requiredFiles = @(
+            (Join-Path $resourcesDir "config.json"),
+            (Join-Path $resourcesDir "reward.pkl"),
+            (Join-Path $resourcesDir "SAC_4_LIDAR_pretrained.tmod"),
+            (Join-Path $resourcesDir "SAC_4_imgs_pretrained.tmod")
+        )
+        foreach ($requiredFile in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath $requiredFile)) {
+                throw "Expected resource file not found after extraction: $requiredFile"
+            }
+        }
+
+        Copy-Item -LiteralPath (Join-Path $resourcesDir "config.json") -Destination (Join-Path $TmrlDataDir "config") -Force
+        Copy-Item -LiteralPath (Join-Path $resourcesDir "reward.pkl") -Destination (Join-Path $TmrlDataDir "reward") -Force
+        Copy-Item -LiteralPath (Join-Path $resourcesDir "SAC_4_LIDAR_pretrained.tmod") -Destination (Join-Path $TmrlDataDir "weights") -Force
+        Copy-Item -LiteralPath (Join-Path $resourcesDir "SAC_4_imgs_pretrained.tmod") -Destination (Join-Path $TmrlDataDir "weights") -Force
+
+        Write-Ok "TMRL resources initialized from fallback download."
+        return $true
+    } catch {
+        Write-Warn "Fallback TMRL resource initialization failed: $_"
+        Write-Info "Manual download URL: $ResourcesUrl"
+        Write-Info "Extract it to: $TmrlDataDir"
+        return $false
+    } finally {
+        if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # -----------------------------------------------------------------------------
 # 1. System & Visual C++ Redistributable x64
 # -----------------------------------------------------------------------------
@@ -191,8 +267,25 @@ if (-not $SkipTmrlInit) {
     & $venvPython -m tmrl --install
     if ($LASTEXITCODE -ne 0) {
         Write-Warn "'python -m tmrl --install' exited with code $LASTEXITCODE."
-        Write-Info "Attempting fallback initialisation via tmrl import..."
-        & $venvPython -c "import tmrl; print('tmrl version:', tmrl.__version__)"
+        $tmrlDataDirForFallback = Get-TmrlDataDir
+        $tmrlConfigForFallback = Join-Paths @($tmrlDataDirForFallback, "config", "config.json")
+        if (Test-Path -LiteralPath $tmrlConfigForFallback) {
+            Write-Info "TmrlData config already exists; skipping resource fallback and checking tmrl import..."
+            & $venvPython -c "import tmrl; print('tmrl version:', tmrl.__version__)"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warn "tmrl import failed even though TmrlData config exists."
+            }
+        } else {
+            Write-Info "Attempting fallback TmrlData initialisation from resources.zip..."
+            $fallbackSucceeded = Initialize-TmrlDataFromResourcesZip -TmrlDataDir $tmrlDataDirForFallback -ResourcesUrl $tmrlResourcesUrl
+            if ($fallbackSucceeded) {
+                Write-Info "Checking tmrl import after fallback initialisation..."
+                & $venvPython -c "import tmrl; print('tmrl version:', tmrl.__version__)"
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warn "tmrl import still failed after fallback resource initialization."
+                }
+            }
+        }
     }
 } else {
     Write-Info "Skipping tmrl initialisation (-SkipTmrlInit)."

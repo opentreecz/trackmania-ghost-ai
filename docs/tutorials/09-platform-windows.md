@@ -197,6 +197,7 @@ Network: WSL2 and Windows share `localhost`, so the default
 
 | Problem                          | Solution                                          |
 |----------------------------------|---------------------------------------------------|
+| `CERTIFICATE_VERIFY_FAILED` during `python -m tmrl --install` | Re-run `scripts\windows\setup.cmd`; it falls back to downloading TMRL resources with Windows networking. If it still fails, install/update your Windows root certificates or manually download `https://github.com/trackmania-rl/tmrl/releases/download/v0.6.0/resources.zip` and extract it to `%USERPROFILE%\TmrlData\`. |
 | ViGEmBus install fails           | Download manually from [github.com/ViGEm/ViGEmBus/releases](https://github.com/ViGEm/ViGEmBus/releases) |
 | `DLL load failed: win32gui`      | `conda install pywin32` or `pip install pywin32`  |
 | OpenPlanet missing after update  | Reinstall OpenPlanet (TM2020 updates break it)    |
