@@ -143,11 +143,14 @@ copy "%USERPROFILE%\TmrlData\resources\tmrl-train.Map.Gbx" ^
 
 1. Launch TM2020 and load the `tmrl-test` map
 2. Settings > Graphics > Display > **Windowed**
-3. Resize to **958 x 488** pixels
-4. Position at the **top-left corner** of your screen
-5. Press `3` for cockpit view
-6. Press `Alt+C` to hide the car
-7. Press **F3** > Developer > reload TMRL Grab Data plugin
+3. Settings > Graphics: lowest quality and a **30 FPS** limit, so the game
+   leaves enough CPU for the screenshots, LIDAR and the AI (otherwise the
+   worker floods the console with `Time-step timed out` warnings)
+4. Resize to **958 x 488** pixels
+5. Position at the **top-left corner** of your screen
+6. Press `3` for cockpit view
+7. Press `Alt+C` to hide the car
+8. Press **F3** > Developer > reload TMRL Grab Data plugin
 
 ### 7. Train
 

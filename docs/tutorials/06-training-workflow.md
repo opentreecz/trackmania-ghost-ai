@@ -259,6 +259,9 @@ than `time_step_duration` (50 ms).
 **Fix**:
 - Reduce TM2020 graphics quality
 - Set max FPS to 30 in game settings
+- Run the server, trainer and worker as separate processes
+  (`scripts\windows\start_all.ps1 -Mode Split`); local mode runs all three
+  in one Python process, where the trainer slows the worker down
 - Use a faster GPU for rendering
 - Increase `time_step_duration` to 0.1 (10 Hz, less precise control)
 
@@ -294,7 +297,8 @@ than `time_step_duration` (50 ms).
 ### Speed up data collection
 
 1. **Lower game resolution**: Reduce TM2020 graphics
-2. **Faster game FPS**: Uncap FPS in game settings
+2. **Cap game FPS at 30**: the worker samples at a fixed 20 Hz, so extra
+   frames only take CPU and GPU time away from screenshots, LIDAR and inference
 3. **Smaller window**: Minimum 958x488 for LIDAR
 
 ### Reduce memory usage
