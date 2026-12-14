@@ -154,6 +154,9 @@ copy "%USERPROFILE%\TmrlData\resources\tmrl-train.Map.Gbx" ^
 
 ### 7. Record your own driving (optional)
 
+See [Human driving and assisted learning](15-human-driving.md) for a complete
+practice session, including F8 corrections, training and evaluation.
+
 Stop any training worker first. Use the same map for the reward trajectory,
 demonstrations and training. If `TmrlData\reward\reward.pkl` is for a different
 map, run `.\scripts\windows\start_all.ps1 -Action RecordReward` once and drive

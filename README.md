@@ -11,10 +11,10 @@ framework.
 ```
 +--------------------+                +----------------+                +--------------------+
 |   RolloutWorker    |   samples      |     Server     |   weights      |      Trainer       |
-|   (data collect)   |  ------------> |     (relay)    | ------------->  |   (SAC gradient)   |
+|   (data collect)   |  ------------> |     (relay)    | -------------> |   (SAC gradient)   |
 |                    |                |                |                |                    |
-|   TM20 + LIDAR    |   weights      |    TCP/TLS     |   samples      |   MLP ActorCritic  |
-|   rtgym env        |  <------------ |                | <-------------  |   ReplayBuffer     |
+|   TM20 + LIDAR     |   weights      |    TCP/TLS     |   samples      |   MLP ActorCritic  |
+|   rtgym env        |  <------------ |                | <------------- |   ReplayBuffer     |
 +--------------------+                +----------------+                +--------------------+
 ```
 
@@ -104,7 +104,7 @@ scripts\windows\setup.cmd -InstallVcRedist -InstallOpenPlanet
 :: 2. Verify installation
 scripts\windows\check_env.cmd
 
-:: 3. Launch TrackMania 2020 (snapped to 0,0 at 958x488) and record reward lap
+:: 3. Only if the map needs a new reference route (replaces reward.pkl)
 scripts\windows\start_all.cmd -Action RecordReward
 
 :: 4. Launch TrackMania 2020 + start Ghost AI training
@@ -126,6 +126,24 @@ python -c "import tmrl; tmrl.init()"
 ```
 
 ## Usage
+
+### Teach the AI with your driving (Windows)
+
+Use the same map and `reward.pkl` throughout. Stop training before recording.
+Run one command at a time in PowerShell from the project root:
+
+| Goal | Command | When to stop |
+|---|---|---|
+| Drive a complete lap yourself | `.\scripts\windows\start_all.ps1 -Action RecordDemo` | Wait for `Saved lap`, then Ctrl+C |
+| Correct the AI at a corner | `.\scripts\windows\start_all.ps1 -Action Assist` | Hold **F8** to drive, center controls and release F8. Wait for `Saved assistance`, then Ctrl+C |
+| Train or resume | `.\scripts\windows\start_all.ps1 -Mode Split` | Ctrl+C once in Trainer, wait for `Saved training progress`, then stop Worker and Server |
+
+**50/50 refers to training examples.** With matching recordings, the default
+batch contains 128 human and 128 AI examples. Without them, training uses AI
+experience alone. Keep `run.name` unchanged to resume from the same checkpoint.
+
+See [Human driving and assisted learning](docs/tutorials/15-human-driving.md)
+for setup, recording checks and how to reuse your data.
 
 ### Train (all-in-one, single machine)
 
@@ -156,7 +174,7 @@ tm-train --config configs/training.yaml
 ### Evaluate a trained model
 
 ```bash
-tm-evaluate --weights checkpoints/ghost-ai-default_epoch0200.pt --episodes 10
+tm-evaluate --episodes 10
 ```
 
 ## Configuration
@@ -171,7 +189,8 @@ All hyperparameters live in `configs/training.yaml`. Key sections:
 | `memory`      | Replay buffer capacity and batch size        |
 | `training`    | Epochs, rounds, gradient steps               |
 | `networking`  | Server IP/port for distributed training      |
-| `checkpoint`  | Save directory, interval, retention          |
+| `checkpoint`  | Timed checkpoint interval in minutes         |
+| `demos`       | Recording directory, human fraction and imitation settings |
 
 ## Tutorials
 
@@ -193,6 +212,7 @@ Comprehensive guides in [`docs/tutorials/`](docs/tutorials/):
 | 12 | [Headless & Distributed](docs/tutorials/12-headless-distributed.md) | Multi-machine, Docker, systemd |
 | 13 | [Recording Videos](docs/tutorials/13-recording-videos.md) | Replay Editor, OBS, ffmpeg |
 | 14 | [Advanced Topics](docs/tutorials/14-advanced-topics.md) | Custom networks, CNN, REDQ, custom rewards |
+| 15 | [Human Driving & Assisted Learning](docs/tutorials/15-human-driving.md) | Record laps, take over with F8, train 50/50 and resume |
 
 ## Development
 
