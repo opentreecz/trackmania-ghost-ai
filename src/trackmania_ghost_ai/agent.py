@@ -1,7 +1,7 @@
 """SAC training agent construction.
 
-Wraps ``tmrl.custom.custom_algorithms.SpinupSacAgent`` with project-specific
-model and hyper-parameter configuration.
+Wraps TMRL's ``SpinupSacAgent`` (via ``training.GhostSacAgent``) with
+project-specific model and hyper-parameter configuration.
 """
 
 from __future__ import annotations
@@ -11,10 +11,9 @@ from functools import partial as _partial
 
 import torch.nn as nn
 
-from tmrl.custom.custom_algorithms import SpinupSacAgent
-
 from trackmania_ghost_ai.config import Config
 from trackmania_ghost_ai.models import MLPActorCritic
+from trackmania_ghost_ai.training import GhostSacAgent
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +37,7 @@ def _resolve_activation(name: str) -> type[nn.Module]:
 
 
 def make_training_agent_cls(cfg: Config):
-    """Return a partially-initialised ``SpinupSacAgent``.
+    """Return a partially-initialised SAC agent (``GhostSacAgent``).
 
     Parameters
     ----------
@@ -60,7 +59,7 @@ def make_training_agent_cls(cfg: Config):
     )
 
     training_agent_cls = _partial(
-        SpinupSacAgent,
+        GhostSacAgent,
         model_cls=model_cls,
         gamma=alg.gamma,
         polyak=alg.polyak,
@@ -73,12 +72,13 @@ def make_training_agent_cls(cfg: Config):
     )
 
     logger.info(
-        "Agent: algorithm=%s, gamma=%.4f, polyak=%.4f, alpha=%.2f, "
+        "Agent: algorithm=%s, gamma=%.4f, polyak=%.4f, alpha=%.3g (%s), "
         "lr_actor=%.1e, lr_critic=%.1e, hidden=%s",
         alg.name,
         alg.gamma,
         alg.polyak,
         alg.alpha,
+        "learned" if alg.learn_entropy_coef else "fixed",
         alg.actor.lr,
         alg.critic.lr,
         alg.actor.hidden_sizes,

@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "configs"
 DEFAULT_CONFIG = CONFIG_DIR / "training.yaml"
-TMRL_CONFIG_PATH = Path.home() / "TmrlData" / "config" / "config.json"
+TMRL_DATA_DIR = Path.home() / "TmrlData"
+TMRL_CONFIG_PATH = TMRL_DATA_DIR / "config" / "config.json"
 
 # Accepted spellings of the TMRL LIDAR interfaces -> TMRL's RTGYM_INTERFACE name.
 _TMRL_INTERFACES = {
@@ -62,6 +63,9 @@ class EnvironmentConfig:
     window_width: int = 958
     window_height: int = 488
     img_hist_len: int = 4
+    # Braking while (nearly) stopped reverses the car, so brake is ignored
+    # below this raw plugin speed. 0 = allow reversing.
+    brake_min_speed: float = 5.0
     rtgym: RtgymConfig = field(default_factory=RtgymConfig)
 
 
@@ -89,12 +93,10 @@ class ActionConfig:
 
 @dataclass
 class RewardConfig:
-    velocity_weight: float = 1.0
-    progress_weight: float = 5.0
-    checkpoint_bonus: float = 10.0
-    finish_bonus: float = 100.0
-    collision_penalty: float = -5.0
-    off_track_penalty: float = -2.0
+    # TMRL rewards progress along the reward trajectory (reward.pkl) and never
+    # penalises moving backwards along it; this charges that movement at this
+    # multiple of the progress reward. 0 = TMRL's behaviour.
+    backward_penalty: float = 1.0
 
 
 @dataclass
@@ -104,15 +106,23 @@ class NetworkConfig:
     activation: str = "ReLU"
 
 
+# Algorithm, memory and training defaults are TMRL's values tuned for the LIDAR
+# environment (resources/config_lidars.json).
 @dataclass
 class AlgorithmConfig:
     name: str = "SAC"
     gamma: float = 0.995
     polyak: float = 0.995
-    alpha: float = 0.37
-    learn_entropy_coef: bool = True
-    target_entropy: float | None = -7.0
-    actor: NetworkConfig = field(default_factory=NetworkConfig)
+    alpha: float = 0.01
+    learn_entropy_coef: bool = False
+    target_entropy: float | None = -0.5
+    # New runs start from this actor: a .tmod path or a file in TmrlData/weights
+    # (TMRL installs SAC_4_LIDAR_pretrained.tmod there). None = random weights.
+    pretrained_actor: str | None = "SAC_4_LIDAR_pretrained.tmod"
+    # After loading a pretrained actor, it stays fixed for this many training
+    # steps so the new critics can learn its value before they steer it.
+    actor_warmup_steps: int = 5000
+    actor: NetworkConfig = field(default_factory=lambda: NetworkConfig(lr=0.00001))
     critic: NetworkConfig = field(
         default_factory=lambda: NetworkConfig(lr=0.00005)
     )
@@ -125,17 +135,17 @@ class AlgorithmConfig:
 class MemoryConfig:
     capacity: int = 1_000_000
     batch_size: int = 256
-    min_samples: int = 1000
 
 
 @dataclass
 class TrainingConfig:
-    epochs: int = 200
-    rounds: int = 50
-    steps: int = 100
+    epochs: int = 10000
+    rounds: int = 10
+    steps: int = 1000
     start_training: int = 1000
-    update_model_interval: int = 100
-    update_buffer_interval: int = 100
+    update_model_interval: int = 1000
+    update_buffer_interval: int = 1000
+    max_training_steps_per_env_step: float = 4.0
 
 
 @dataclass
@@ -149,9 +159,16 @@ class NetworkingConfig:
 
 @dataclass
 class CheckpointConfig:
-    dir: str = "checkpoints"
-    save_interval: int = 10
-    keep_last: int = 5
+    # The run (networks, replay memory, progress) is saved to
+    # TmrlData/checkpoints at the end of every epoch, when you press Ctrl+C,
+    # and additionally every this many minutes (0 = no timed saves).
+    save_every_minutes: float = 10.0
+
+
+@dataclass
+class DemosConfig:
+    dir: str | None = None  # None = TmrlData/demos
+    use_in_training: bool = True  # add your recorded laps to the replay memory
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +190,7 @@ class Config:
     training: TrainingConfig = field(default_factory=TrainingConfig)
     networking: NetworkingConfig = field(default_factory=NetworkingConfig)
     checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
+    demos: DemosConfig = field(default_factory=DemosConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +252,14 @@ def load_config(path: str | Path | None = None) -> Config:
 # ---------------------------------------------------------------------------
 # TMRL integration helpers (must not import tmrl)
 # ---------------------------------------------------------------------------
+
+
+def resolve_weights_path(name: str | Path) -> Path:
+    """A weights file given as a path, or as a file name in TmrlData/weights."""
+    path = Path(name).expanduser()
+    if path.is_file() or path.is_absolute() or len(path.parts) > 1:
+        return path
+    return TMRL_DATA_DIR / "weights" / path
 
 
 def tmrl_interface_name(interface: str) -> str:

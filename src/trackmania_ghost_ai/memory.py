@@ -47,9 +47,9 @@ def make_memory_cls(cfg: Config):
     )
 
     logger.info(
-        "Memory: capacity=%d, batch_size=%d, min_samples=%d",
+        "Memory: capacity=%d, batch_size=%d, start_training=%d",
         cfg.memory.capacity,
         cfg.memory.batch_size,
-        cfg.memory.min_samples,
+        cfg.training.start_training,
     )
     return memory_cls

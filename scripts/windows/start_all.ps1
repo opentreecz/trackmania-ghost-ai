@@ -3,7 +3,7 @@
 # =============================================================================
 [CmdletBinding()]
 param(
-    [ValidateSet("Train", "Evaluate", "RecordReward", "CheckEnv")]
+    [ValidateSet("Train", "Evaluate", "RecordReward", "RecordDemo", "CheckEnv")]
     [string]$Action = "Train",
     [ValidateSet("Local", "Split", "Worker", "WslWorker")]
     [string]$Mode = "Local",
@@ -67,6 +67,15 @@ if (-not $SkipPrompt) {
 Write-Step "Step 2: Starting Trackmania Ghost AI ($Action)"
 
 switch ($Action) {
+    "RecordDemo" {
+        Add-VenvToPath
+        $exe = Get-VenvScript -CommandName "tm-worker"
+        Write-Info "You drive. Use the same map as reward.pkl. Wait for the automatic restart."
+        Write-Info "Only finished laps are saved. Press Ctrl+C here to stop recording."
+        Start-DelayedTrackmaniaFocus -DelaySeconds $FocusDelaySeconds
+        & $exe --config $configPath --record-demo
+        exit $LASTEXITCODE
+    }
     "Train" {
         $trainScript = Join-Path $PSScriptRoot "train.ps1"
         $trainArgs = @{

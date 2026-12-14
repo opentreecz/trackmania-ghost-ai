@@ -11,7 +11,6 @@ import threading
 import time
 from functools import partial as _partial
 from pathlib import Path
-from typing import Any
 
 import torch
 
@@ -24,36 +23,43 @@ from tmrl.custom.tm.tm_preprocessors import (
     obs_preprocessor_tm_lidar_progress_act_in_obs,
 )
 from tmrl.networking import Server, Trainer, RolloutWorker
-from tmrl.training_offline import TorchTrainingOffline
 
 from trackmania_ghost_ai.agent import make_training_agent_cls
-from trackmania_ghost_ai.config import Config, tmrl_interface_name
+from trackmania_ghost_ai.config import (
+    TMRL_DATA_DIR,
+    Config,
+    resolve_weights_path,
+    tmrl_interface_name,
+)
+from trackmania_ghost_ai.demos import demos_dir, save_demo
 from trackmania_ghost_ai.environment import make_env_cls
 from trackmania_ghost_ai.memory import make_memory_cls
 from trackmania_ghost_ai.models import SquashedGaussianMLPActor
+from trackmania_ghost_ai.training import (
+    GhostTrainingOffline,
+    configure_session,
+    make_run_factory,
+    run_trainer,
+    update_resumed_run,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def _tmrl_data_dir() -> Path:
-    """Return TMRL's runtime data directory."""
-    return Path.home() / "TmrlData"
-
-
 def _worker_model_path(cfg: Config) -> Path:
-    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}.tmod"
+    return TMRL_DATA_DIR / "weights" / f"{cfg.run.name}.tmod"
 
 
 def _trainer_model_path(cfg: Config) -> Path:
-    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}_t.tmod"
+    return TMRL_DATA_DIR / "weights" / f"{cfg.run.name}_t.tmod"
 
 
 def _worker_model_history_path(cfg: Config) -> Path:
-    return _tmrl_data_dir() / "weights" / f"{cfg.run.name}_"
+    return TMRL_DATA_DIR / "weights" / f"{cfg.run.name}_"
 
 
 def _trainer_checkpoint_path(cfg: Config) -> Path:
-    return _tmrl_data_dir() / "checkpoints" / f"{cfg.run.name}_t.tcpt"
+    return TMRL_DATA_DIR / "checkpoints" / f"{cfg.run.name}_t.tcpt"
 
 
 def _is_lidar_progress(cfg: Config) -> bool:
@@ -104,18 +110,22 @@ def build_server(cfg: Config) -> Server:
     )
 
 
-def build_worker(cfg: Config) -> RolloutWorker:
-    """Create a rollout worker (data collector)."""
+def build_worker(cfg: Config, *, standalone: bool = False, weights: Path | None = None) -> RolloutWorker:
+    """Create a rollout worker (data collector).
+
+    ``standalone=True``: no server connection (evaluation).
+    """
     env_cls = make_env_cls(cfg)
-    model_path = _worker_model_path(cfg)
+    model_path = weights or _worker_model_path(cfg)
     model_path.parent.mkdir(parents=True, exist_ok=True)
 
     actor_cls = _partial(
         SquashedGaussianMLPActor,
         hidden_sizes=tuple(cfg.algorithm.actor.hidden_sizes),
+        activation=getattr(torch.nn, cfg.algorithm.actor.activation),
     )
 
-    return RolloutWorker(
+    worker = RolloutWorker(
         env_cls=env_cls,
         actor_module_cls=actor_cls,
         sample_compressor=_sample_compressor(cfg),
@@ -123,21 +133,35 @@ def build_worker(cfg: Config) -> RolloutWorker:
         device="cpu",
         model_path=str(model_path),
         model_path_history=str(_worker_model_history_path(cfg)),
+        standalone=standalone,
         server_ip=cfg.networking.server_ip,
         server_port=cfg.networking.server_port,
         password=cfg.networking.password,
     )
+    if not standalone and not model_path.exists() and cfg.algorithm.pretrained_actor:
+        from trackmania_ghost_ai.training import compatible_weights
+
+        path = resolve_weights_path(cfg.algorithm.pretrained_actor)
+        state = compatible_weights(worker.actor, path)
+        if state is not None:
+            worker.actor.load_state_dict(state)
+    return worker
+
+
+def _trainer_env(cfg):
+    # Store only the config in checkpoints, not the dynamically generated interface.
+    return make_env_cls(cfg)()
 
 
 def build_training_cls(cfg: Config):
-    """Create the training factory expected by TMRL's ``Trainer``."""
-    env_cls = make_env_cls(cfg)
+    """Create the factory TMRL's ``Trainer`` calls to start a new run."""
+    env_cls = _partial(_trainer_env, cfg)
     memory_cls = make_memory_cls(cfg)
     training_agent_cls = make_training_agent_cls(cfg)
     device = resolve_device(cfg.run.device)
 
-    return _partial(
-        TorchTrainingOffline,
+    training_cls = _partial(
+        GhostTrainingOffline,
         env_cls=env_cls,
         memory_cls=memory_cls,
         training_agent_cls=training_agent_cls,
@@ -146,9 +170,11 @@ def build_training_cls(cfg: Config):
         steps=cfg.training.steps,
         update_model_interval=cfg.training.update_model_interval,
         update_buffer_interval=cfg.training.update_buffer_interval,
+        max_training_steps_per_env_step=cfg.training.max_training_steps_per_env_step,
         start_training=cfg.training.start_training,
         device=device,
     )
+    return make_run_factory(training_cls, cfg)
 
 
 def build_trainer(cfg: Config) -> Trainer:
@@ -158,6 +184,7 @@ def build_trainer(cfg: Config) -> Trainer:
     checkpoint_path = _trainer_checkpoint_path(cfg)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    configure_session(cfg, checkpoint_path)
     return Trainer(
         training_cls=training_cls,
         server_ip=cfg.networking.server_ip,
@@ -165,6 +192,7 @@ def build_trainer(cfg: Config) -> Trainer:
         password=cfg.networking.password,
         model_path=str(model_path),
         checkpoint_path=str(checkpoint_path),
+        updater_fn=_partial(update_resumed_run, cfg=cfg),
     )
 
 
@@ -200,40 +228,70 @@ def run_local(cfg: Config) -> None:
 
     # Trainer runs in the main thread
     logger.info("Trainer starting (main thread) ...")
-    trainer.run()
+    run_trainer(trainer)
 
 
 # ---------------------------------------------------------------------------
-# Checkpoint utilities
+# Recording your driving and evaluating
 # ---------------------------------------------------------------------------
 
 
-def save_checkpoint(
-    trainer: Trainer,
-    cfg: Config,
-    epoch: int,
-    extra: dict[str, Any] | None = None,
-) -> Path:
-    """Save model weights and training state."""
-    ckpt_dir = Path(cfg.checkpoint.dir)
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
+def record_demos(cfg: Config) -> None:
+    """Let the player drive and save every episode as a demo for training.
 
-    path = ckpt_dir / f"{cfg.run.name}_epoch{epoch:04d}.pt"
-    state = {
-        "epoch": epoch,
-        "config": cfg,
-    }
-    if extra:
-        state.update(extra)
+    Episodes end like the AI's: at the finish line, after a few seconds
+    without progress, or at the time limit.  The race then restarts itself.
+    """
+    directory = demos_dir(cfg)
+    from tmrl.networking import Buffer
+    from trackmania_ghost_ai.demos import collect_lap
 
-    torch.save(state, path)
-    logger.info("Checkpoint saved: %s", path)
+    compress = _sample_compressor(cfg)
+    preprocess = _obs_preprocessor(cfg)
+    logger.info(
+        "Recording your driving to %s. Drive through the finish to save a lap. "
+        "Press Ctrl+C to stop.",
+        directory,
+    )
+    saved = 0
+    try:
+        with make_env_cls(cfg, human=True)() as env:
+            while True:
+                buffer = Buffer(maxlen=cfg.environment.rtgym.ep_max_length + 1)
+                if not collect_lap(env, buffer, preprocess, compress):
+                    logger.info("Not saved: no finish or no gas input. Try again.")
+                    continue
+                path = save_demo(buffer, cfg, directory)
+                saved += 1
+                logger.info("Saved lap %d: %d steps -> %s", saved, buffer.stat_train_steps, path)
+    except KeyboardInterrupt:
+        logger.info("Stopped recording. %d lap(s) saved in %s.", saved, directory)
 
-    # Prune old checkpoints
-    existing = sorted(ckpt_dir.glob(f"{cfg.run.name}_epoch*.pt"))
-    if len(existing) > cfg.checkpoint.keep_last:
-        for old in existing[: len(existing) - cfg.checkpoint.keep_last]:
-            old.unlink()
-            logger.debug("Pruned old checkpoint: %s", old)
 
-    return path
+def run_evaluation(cfg: Config, weights: str | None, episodes: int) -> None:
+    """Let the AI drive ``episodes`` test episodes without collecting training data."""
+    path = resolve_weights_path(weights) if weights else _worker_model_path(cfg)
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    worker = build_worker(cfg, standalone=True, weights=path)
+    logger.info("Evaluating %s for %d episode(s) ...", path, episodes)
+
+    step_seconds = cfg.environment.rtgym.time_step_duration
+    rewards = []
+    for episode in range(1, episodes + 1):
+        worker.run_episode(train=False)
+        steps = worker.buffer.stat_test_steps
+        rewards.append(worker.buffer.stat_test_return)
+        logger.info(
+            "Episode %d/%d: track reward %.1f in %.1f s",
+            episode,
+            episodes,
+            rewards[-1],
+            steps * step_seconds,
+        )
+    if rewards:
+        logger.info(
+            "Average track reward over %d episode(s): %.1f",
+            len(rewards),
+            sum(rewards) / len(rewards),
+        )

@@ -7,7 +7,6 @@ Provides helper functions to set up the ``GenericGymEnv`` with the correct
 from __future__ import annotations
 
 import logging
-import sys
 from functools import partial as _partial
 from typing import Any
 
@@ -17,6 +16,7 @@ import rtgym
 from tmrl.envs import GenericGymEnv
 
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
+from trackmania_ghost_ai.demos import human_action
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,12 @@ def preprocess_obs(obs: tuple[np.ndarray, ...]) -> tuple[np.ndarray, ...]:
 # ---------------------------------------------------------------------------
 
 
-def make_rtgym_config(cfg: Config) -> dict[str, Any]:
+def make_rtgym_config(cfg: Config, human: bool = False) -> dict[str, Any]:
     """Build the rtgym configuration dict from project config."""
     config = rtgym.DEFAULT_CONFIG_DICT.copy()
     config.update(
         {
-            "interface": resolve_tmrl_interface(cfg),
+            "interface": resolve_tmrl_interface(cfg, human=human),
             "time_step_duration": cfg.environment.rtgym.time_step_duration,
             "start_obs_capture": cfg.environment.rtgym.start_obs_capture,
             "act_buf_len": cfg.environment.rtgym.act_buf_len,
@@ -62,12 +62,13 @@ def make_rtgym_config(cfg: Config) -> dict[str, Any]:
     return config
 
 
-def resolve_tmrl_interface(cfg: Config):
+def resolve_tmrl_interface(cfg: Config, human: bool = False):
     """Resolve the configured TMRL interface name to the callable rtgym expects.
 
     ``rtgym`` expects ``config["interface"]`` to be a class/callable, not a
     string.  The project config keeps a readable string alias, which is mapped
-    here to the corresponding TMRL interface class with project defaults.
+    here to the corresponding TMRL interface class, extended with this
+    project's driving rules.  ``human=True`` lets the player drive instead.
     """
 
     try:
@@ -81,123 +82,97 @@ def resolve_tmrl_interface(cfg: Config):
             TM2020InterfaceLidarProgress,
         )
 
-    interface_cls = {
+    base_cls = {
         "TM20LIDAR": TM2020InterfaceLidar,
         "TM20LIDARPROGRESS": TM2020InterfaceLidarProgress,
     }[tmrl_interface_name(cfg.environment.interface)]
+    interface_cls = with_driving_rules(
+        base_cls,
+        human=human,
+        brake_min_speed=cfg.environment.brake_min_speed,
+        backward_penalty=cfg.reward.backward_penalty,
+    )
     return _partial(
         interface_cls,
         img_hist_len=cfg.environment.img_hist_len,
+        # Also used while the player drives: TMRL restarts races with it.
         gamepad=True,
     )
 
 
-_VIGEM_HINTS = {
-    "VIGEM_ERROR_BUS_NOT_FOUND": "The ViGEmBus driver is not installed.",
-    "VIGEM_ERROR_TARGET_NOT_PLUGGED_IN": (
-        "ViGEmBus is installed, but Windows could not start the virtual "
-        "controller. This usually means the Xbox 360 controller driver "
-        "(xusb22) is missing, as on Windows Server."
-    ),
-}
+def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backward_penalty: float):
+    """Subclass a TMRL LIDAR interface with this project's driving rules.
 
-
-def check_virtual_gamepad() -> None:
-    """Fail fast if TMRL cannot create its virtual Xbox 360 controller.
-
-    TMRL creates the controller on the first ``reset()``, inside rtgym's
-    background thread.  If that fails, ``reset()`` blocks forever and training
-    hangs instead of exiting, so the same steps are run here up front.
+    - Brake is ignored below ``brake_min_speed``: in TrackMania, braking while
+      (nearly) stopped drives the car in reverse.
+    - Moving backwards along the reward trajectory costs ``backward_penalty``
+      times what the same distance forwards earns.
+    - ``human``: the player drives.  The AI's controls are never sent, and the
+      player's inputs travel with the observation from the same plugin packet.
     """
-    if sys.platform != "win32":
-        return
-    try:
-        import vgamepad
 
-        # The pad is unplugged again as soon as it is garbage-collected.
-        vgamepad.VX360Gamepad()
-    except Exception as exc:
-        hints = [hint for code, hint in _VIGEM_HINTS.items() if code in str(exc)]
-        raise RuntimeError(
-            " ".join(
-                [
-                    f"Cannot create TMRL's virtual Xbox 360 controller ({exc}).",
-                    *hints,
-                    "Run scripts\\windows\\check_env.cmd for details.",
-                ]
-            )
-        ) from exc
+    class GhostInterface(base_cls):
+        _speed = 0.0
+
+        def grab_lidar_speed_and_data(self):
+            result = super().grab_lidar_speed_and_data()
+            data = result[-1]
+            self._speed = float(data[0])
+            if human:
+                self._input = human_action(data)
+                self._finished = bool(data[8])
+            return result
+
+        def send_control(self, control):
+            if human:
+                return
+            if (
+                control is not None
+                and brake_min_speed > 0
+                and control[1] > 0
+                and self._speed < brake_min_speed
+            ):
+                control = np.array(control, dtype=np.float32)
+                control[1] = 0.0
+            super().send_control(control)
+
+        def get_obs_rew_terminated_info(self):
+            start_index = self.reward_function.cur_idx
+            obs, rew, terminated, info = super().get_obs_rew_terminated_info()
+            if human:
+                info.update(action=self._input, finished=self._finished)
+            # TMRL pays 1/100 per trajectory point gained and nothing for points lost.
+            points_lost = start_index - self.reward_function.cur_idx
+            if backward_penalty > 0 and points_lost > 0:
+                rew -= backward_penalty * points_lost / 100.0
+            return obs, rew, terminated, info
+
+    GhostInterface.__name__ = GhostInterface.__qualname__ = f"Ghost{base_cls.__name__}"
+    return GhostInterface
 
 
-def make_env_cls(cfg: Config):
+def make_env_cls(cfg: Config, human: bool = False):
     """Return a partially-initialised ``GenericGymEnv`` class.
 
     This is the ``env_cls`` expected by tmrl's ``RolloutWorker`` and
-    ``TorchTrainingOffline``.
+    ``TorchTrainingOffline``.  ``human=True`` builds it for recording the
+    player's driving.
     """
     gym_kwargs = {
         "id": "real-time-gym-ts-v1",
-        "gym_kwargs": {"config": make_rtgym_config(cfg)},
+        "gym_kwargs": {"config": make_rtgym_config(cfg, human=human)},
     }
     env_cls = _partial(GenericGymEnv, **gym_kwargs)
 
     logger.info(
-        "Environment: interface=%s, dt=%.3f, act_buf=%d, ep_max=%d",
+        "Environment: interface=%s, dt=%.3f, act_buf=%d, ep_max=%d, "
+        "brake_min_speed=%.1f, backward_penalty=%.1f, driver=%s",
         cfg.environment.interface,
         cfg.environment.rtgym.time_step_duration,
         cfg.environment.rtgym.act_buf_len,
         cfg.environment.rtgym.ep_max_length,
+        cfg.environment.brake_min_speed,
+        cfg.reward.backward_penalty,
+        "you" if human else "AI",
     )
     return env_cls
-
-
-# ---------------------------------------------------------------------------
-# Reward shaping (optional wrapper)
-# ---------------------------------------------------------------------------
-
-
-def shaped_reward(
-    raw_reward: float,
-    info: dict[str, Any],
-    cfg: Config,
-) -> float:
-    """Apply reward shaping on top of the environment's native reward.
-
-    Parameters
-    ----------
-    raw_reward:
-        Reward returned by the environment step.
-    info:
-        Info dict from the environment step.
-    cfg:
-        Project configuration (carries reward weights).
-
-    Returns
-    -------
-    float
-        Shaped reward.
-    """
-    r = raw_reward
-    rc = cfg.reward
-
-    # Velocity bonus
-    speed = info.get("speed", 0.0)
-    r += rc.velocity_weight * speed / 1000.0  # normalise roughly to [0, 1]
-
-    # Progress bonus
-    progress = info.get("progress", 0.0)
-    r += rc.progress_weight * progress
-
-    # Checkpoint / finish bonuses
-    if info.get("checkpoint_reached", False):
-        r += rc.checkpoint_bonus
-    if info.get("finished", False):
-        r += rc.finish_bonus
-
-    # Penalties
-    if info.get("collision", False):
-        r += rc.collision_penalty
-    if info.get("off_track", False):
-        r += rc.off_track_penalty
-
-    return r

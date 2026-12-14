@@ -6,7 +6,7 @@ import importlib
 import sys
 import types
 
-import pytest
+import numpy as np
 
 from trackmania_ghost_ai.config import Config
 
@@ -44,7 +44,9 @@ def _load_environment_with_fake_tmrl(monkeypatch):
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
 
-    sys.modules.pop("trackmania_ghost_ai.environment", None)
+    # Restore the real module afterwards, so no later test gets this one.
+    monkeypatch.setitem(sys.modules, "trackmania_ghost_ai.environment", None)
+    sys.modules.pop("trackmania_ghost_ai.environment")
     environment = importlib.import_module("trackmania_ghost_ai.environment")
     return environment, TM2020InterfaceLidar
 
@@ -56,7 +58,7 @@ def test_rtgym_config_resolves_interface_callable(monkeypatch):
     rtgym_config = environment.make_rtgym_config(cfg)
 
     interface = rtgym_config["interface"]
-    assert interface.func is lidar_cls
+    assert issubclass(interface.func, lidar_cls)
     assert interface.keywords["img_hist_len"] == cfg.environment.img_hist_len
     assert interface.keywords["gamepad"] is True
     assert not isinstance(interface, str)
@@ -73,49 +75,106 @@ def test_rtgym_config_waits_on_done_like_tmrl(monkeypatch):
     assert rtgym_config["ep_max_length"] == cfg.environment.rtgym.ep_max_length
 
 
-def _install_fake_vgamepad(monkeypatch, error=None):
-    created = []
-
-    class VX360Gamepad:
-        def __init__(self):
-            if error is not None:
-                raise error
-            created.append(self)
-
-    module = types.ModuleType("vgamepad")
-    module.VX360Gamepad = VX360Gamepad
-    monkeypatch.setitem(sys.modules, "vgamepad", module)
-    return created
+# ---------------------------------------------------------------------------
+# Driving rules
+# ---------------------------------------------------------------------------
 
 
-def test_virtual_gamepad_check_creates_a_pad(monkeypatch):
+class FakeLidarInterface:
+    """The parts of TMRL's LIDAR interface the driving rules build on."""
+
+    def __init__(self):
+        self.data = [0.0] * 11  # TMRL plugin data: speed, ..., steer, gas, brake, ...
+        self.sent = []
+        self.reward_function = types.SimpleNamespace(cur_idx=10)
+        self.next_index = 10
+
+    def grab_lidar_speed_and_data(self):
+        return "lidar", np.array([self.data[0]]), self.data
+
+    def send_control(self, control):
+        self.sent.append(control)
+
+    def get_obs_rew_terminated_info(self):
+        self.reward_function.cur_idx = self.next_index
+        return "obs", 0.5, False, {}
+
+
+def _interface(monkeypatch, *, human=False, brake_min_speed=5.0, backward_penalty=1.0, speed=0.0):
     environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
-    created = _install_fake_vgamepad(monkeypatch)
-    monkeypatch.setattr(sys, "platform", "win32")
-
-    environment.check_virtual_gamepad()
-
-    assert len(created) == 1
-
-
-def test_virtual_gamepad_check_explains_missing_xbox_driver(monkeypatch):
-    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
-    _install_fake_vgamepad(
-        monkeypatch, RuntimeError("Error: VIGEM_ERROR_TARGET_NOT_PLUGGED_IN")
+    interface_cls = environment.with_driving_rules(
+        FakeLidarInterface,
+        human=human,
+        brake_min_speed=brake_min_speed,
+        backward_penalty=backward_penalty,
     )
-    monkeypatch.setattr(sys, "platform", "win32")
-
-    with pytest.raises(RuntimeError, match="VIGEM_ERROR_TARGET_NOT_PLUGGED_IN") as excinfo:
-        environment.check_virtual_gamepad()
-
-    assert "Xbox 360 controller driver (xusb22) is missing" in str(excinfo.value)
-    assert "check_env.cmd" in str(excinfo.value)
+    interface = interface_cls()
+    interface.data[0] = speed
+    interface.grab_lidar_speed_and_data()
+    return interface
 
 
-def test_virtual_gamepad_check_is_skipped_off_windows(monkeypatch):
-    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
-    _install_fake_vgamepad(monkeypatch, RuntimeError("must not be created"))
-    monkeypatch.setattr(sys, "platform", "linux")
+def test_brake_is_ignored_when_nearly_stopped(monkeypatch):
+    interface = _interface(monkeypatch, speed=2.0)
+    control = np.array([1.0, 0.8, -0.3], dtype=np.float32)
 
-    environment.check_virtual_gamepad()
+    interface.send_control(control)
 
+    np.testing.assert_allclose(interface.sent[0], [1.0, 0.0, -0.3])
+    assert control[1] == np.float32(0.8)  # the caller's action is not modified
+
+
+def test_brake_works_when_moving(monkeypatch):
+    interface = _interface(monkeypatch, speed=60.0)
+
+    interface.send_control(np.array([0.0, 0.8, 0.2], dtype=np.float32))
+
+    np.testing.assert_allclose(interface.sent[0], [0.0, 0.8, 0.2])
+
+
+def test_brake_min_speed_zero_allows_reversing(monkeypatch):
+    interface = _interface(monkeypatch, brake_min_speed=0.0, speed=0.0)
+
+    interface.send_control(np.array([0.0, 1.0, 0.0], dtype=np.float32))
+
+    np.testing.assert_allclose(interface.sent[0], [0.0, 1.0, 0.0])
+
+
+def test_human_driving_sends_no_controls_and_publishes_inputs(monkeypatch):
+    interface = _interface(monkeypatch, human=True)
+    interface.data[5:8] = [0.4, 1.0, 0.0]  # steer, gas pedal, braking
+
+    interface.grab_lidar_speed_and_data()
+    interface.send_control(np.array([1.0, 1.0, 1.0], dtype=np.float32))
+
+    assert interface.sent == []
+    _, _, _, info = interface.get_obs_rew_terminated_info()
+    np.testing.assert_allclose(info["action"], [1.0, 0.0, 0.4])
+    assert not info["finished"]
+
+
+def test_moving_backwards_along_the_track_costs_reward(monkeypatch):
+    interface = _interface(monkeypatch)
+    interface.next_index = 7  # three trajectory points lost
+
+    _, reward, _, _ = interface.get_obs_rew_terminated_info()
+
+    assert reward == 0.5 - 0.03
+
+
+def test_forward_progress_reward_is_unchanged(monkeypatch):
+    interface = _interface(monkeypatch)
+    interface.next_index = 14
+
+    _, reward, _, _ = interface.get_obs_rew_terminated_info()
+
+    assert reward == 0.5
+
+
+def test_backward_penalty_zero_keeps_tmrl_reward(monkeypatch):
+    interface = _interface(monkeypatch, backward_penalty=0.0)
+    interface.next_index = 7
+
+    _, reward, _, _ = interface.get_obs_rew_terminated_info()
+
+    assert reward == 0.5

@@ -19,6 +19,7 @@ environment:
   window_width: 958
   window_height: 488
   img_hist_len: 4          # number of stacked LIDAR frames
+  brake_min_speed: 5.0     # raw plugin speed; ignore brake below this to limit reversing (0 = allow)
   rtgym:
     time_step_duration: 0.05   # 20 Hz control frequency
     start_obs_capture: 0.04
@@ -43,29 +44,34 @@ action:
   high: 1.0
 
 # ---------------------------------------------------------------------------
-# Reward shaping
+# Reward
 # ---------------------------------------------------------------------------
+# TMRL rewards progress along the reward trajectory (TmrlData/reward/reward.pkl,
+# recorded with record_reward) and adds a bonus at the finish line.
 reward:
-  velocity_weight: 1.0
-  progress_weight: 5.0
-  checkpoint_bonus: 10.0
-  finish_bonus: 100.0
-  collision_penalty: -5.0
-  off_track_penalty: -2.0
+  backward_penalty: 1.0     # moving backwards along the track costs this multiple of
+                            # what driving forward earns (0 = free, TMRL's default)
 
 # ---------------------------------------------------------------------------
 # Algorithm: Soft Actor-Critic (SAC)
+# Values are TMRL's, tuned for the LIDAR environment (config_lidars.json).
+# Changes apply to NEW runs only: a run resumed from its checkpoint keeps the
+# settings it started with (the trainer warns when they differ).
 # ---------------------------------------------------------------------------
 algorithm:
   name: "SAC"
   gamma: 0.995              # discount factor
   polyak: 0.995             # target network EMA coefficient
-  alpha: 0.37               # initial entropy coefficient
-  learn_entropy_coef: true
-  target_entropy: -7.0      # auto if null, manual override if set
+  alpha: 0.01               # entropy coefficient (how random exploration is)
+  learn_entropy_coef: false # keep alpha fixed
+  target_entropy: -0.5      # only used when learn_entropy_coef is true
+  # New runs start from this actor (a .tmod path, or a file in TmrlData/weights).
+  # TMRL's pretrained LIDAR driver has exactly this network. null = random start.
+  pretrained_actor: "SAC_4_LIDAR_pretrained.tmod"
+  actor_warmup_steps: 5000  # pretrained actor stays fixed while the new critics learn
 
   actor:
-    lr: 0.0003
+    lr: 0.00001
     hidden_sizes: [256, 256]
     activation: "ReLU"
 
@@ -83,18 +89,18 @@ algorithm:
 memory:
   capacity: 1000000
   batch_size: 256
-  min_samples: 1000        # start training after this many transitions
 
 # ---------------------------------------------------------------------------
 # Training loop
 # ---------------------------------------------------------------------------
 training:
-  epochs: 200
-  rounds: 50               # rounds per epoch
-  steps: 100               # gradient steps per round
+  epochs: 10000            # effectively until you stop it
+  rounds: 10               # rounds per epoch (statistics are printed every round)
+  steps: 1000              # gradient steps per round
   start_training: 1000     # min samples before first gradient step
-  update_model_interval: 100
-  update_buffer_interval: 100
+  update_model_interval: 1000   # send new weights to the worker every N steps
+  update_buffer_interval: 1000  # fetch new samples every N steps
+  max_training_steps_per_env_step: 4.0  # training waits for driving data above this ratio
 
 # ---------------------------------------------------------------------------
 # Networking (Server / Worker / Trainer)
@@ -109,7 +115,15 @@ networking:
 # ---------------------------------------------------------------------------
 # Checkpointing
 # ---------------------------------------------------------------------------
+# The whole run (networks, replay memory, progress) is saved to
+# TmrlData/checkpoints/<run name>_t.tcpt at the end of every epoch, when you
+# press Ctrl+C in the trainer, and every N minutes below.
 checkpoint:
-  dir: "checkpoints"
-  save_interval: 10         # save every N epochs
-  keep_last: 5
+  save_every_minutes: 10    # 0 = only at epoch ends and on Ctrl+C
+
+# ---------------------------------------------------------------------------
+# Your own driving (start_all.ps1 -Action RecordDemo / tm-worker --record-demo)
+# ---------------------------------------------------------------------------
+demos:
+  dir: null                 # null = TmrlData/demos
+  use_in_training: true     # the trainer adds new laps to its replay memory at startup

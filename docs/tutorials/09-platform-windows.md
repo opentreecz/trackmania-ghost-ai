@@ -152,7 +152,44 @@ copy "%USERPROFILE%\TmrlData\resources\tmrl-train.Map.Gbx" ^
 7. Press `Alt+C` to hide the car
 8. Press **F3** > Developer > reload TMRL Grab Data plugin
 
-### 7. Train
+### 7. Record your own driving (optional)
+
+Stop any training worker first. Use the same map for the reward trajectory,
+demonstrations and training. If `TmrlData\reward\reward.pkl` is for a different
+map, run `.\scripts\windows\start_all.ps1 -Action RecordReward` once and drive
+the center line to the finish. This replaces the reference route. Record it
+**before** your demos: the recorder matches laps by the contents of that file,
+not by the map name.
+
+```powershell
+.\scripts\windows\start_all.ps1 -Action RecordDemo
+```
+
+Follow the checklist, press Enter, then wait for the automatic restart. Drive
+with your own controller (recommended for analog steering) or keyboard.
+The virtual controller handles resets. Check `Your input` for gas, brake and
+steering. Drive through the finish without manually respawning. Wait for
+`Saved lap` before pressing Ctrl+C in PowerShell. You can keep driving laps;
+unfinished attempts and laps with no gas input are discarded. A finished lap
+can still contain mistakes: move unwanted `lap-*.npz` files out of
+`$HOME\TmrlData\demos` before training.
+
+```powershell
+Get-ChildItem "$HOME\TmrlData\demos\lap-*.npz"
+.\scripts\windows\start_all.ps1 -Mode Split
+```
+
+Look for `Added ... recorded laps` in the Trainer tab. The trainer adds new
+matching files once per run to its regular replay memory. This is off-policy
+training, not direct imitation. Deleting files doesn't undo a previous import.
+Use a new `run.name` in `configs\training.yaml` for a new track or to start
+from the pretrained LIDAR actor instead of resuming an old checkpoint.
+On a new pretrained run the critics learn for 5,000 updates before the actor
+changes. To stop, press Ctrl+C once in Trainer and wait for `Saved training
+progress`, then stop Worker and Server. Mid-epoch saves retain updates and
+replay, but the epoch's round counter restarts on resume.
+
+### 8. Train
 
 ```powershell
 tm-train --config configs\training.yaml --verbose

@@ -12,6 +12,7 @@ import sys
 import time
 
 from trackmania_ghost_ai.config import load_config, sync_tmrl_config
+from trackmania_ghost_ai.gamepad import check_virtual_gamepad
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -42,12 +43,12 @@ def _base_parser(description: str) -> argparse.ArgumentParser:
 
 def _require_virtual_gamepad() -> None:
     """Exit with a clear error, before anything starts, if TMRL can't drive the car."""
-    from trackmania_ghost_ai.environment import check_virtual_gamepad
-
     try:
         check_virtual_gamepad()
     except RuntimeError as exc:
-        logging.getLogger(__name__).error("%s", exc)
+        logging.getLogger(__name__).error(
+            "%s Run scripts\\windows\\check_env.cmd for details.", exc
+        )
         sys.exit(1)
 
 
@@ -94,6 +95,7 @@ def train() -> None:
         run_local(cfg)
     else:
         from trackmania_ghost_ai.pipeline import build_trainer
+        from trackmania_ghost_ai.training import run_trainer
 
         trainer = build_trainer(cfg)
         logging.getLogger(__name__).info(
@@ -101,7 +103,7 @@ def train() -> None:
             cfg.networking.server_ip,
             cfg.networking.server_port,
         )
-        trainer.run()
+        run_trainer(trainer)
 
 
 # ---------------------------------------------------------------------------
@@ -146,12 +148,24 @@ def worker() -> None:
         default=10,
         help="Run a test episode every N training episodes",
     )
+    parser.add_argument(
+        "--record-demo",
+        action="store_true",
+        help="Drive yourself: record your laps to TmrlData/demos for training "
+        "(the AI does not drive and no server is needed)",
+    )
     args = parser.parse_args()
     _setup_logging(args.verbose)
 
     cfg = load_config(args.config)
     sync_tmrl_config(cfg)
     _require_virtual_gamepad()
+
+    if args.record_demo:
+        from trackmania_ghost_ai.pipeline import record_demos
+
+        record_demos(cfg)
+        return
 
     from trackmania_ghost_ai.pipeline import build_worker
 
@@ -172,7 +186,8 @@ def evaluate() -> None:
         "--weights",
         type=str,
         default=None,
-        help="Path to saved model weights (.pt)",
+        help="Weights to drive with: a .tmod path, or a file name in TmrlData/weights "
+        "(default: the run's latest weights, TmrlData/weights/<run name>.tmod)",
     )
     parser.add_argument(
         "--episodes",
@@ -187,17 +202,9 @@ def evaluate() -> None:
     sync_tmrl_config(cfg)
     _require_virtual_gamepad()
 
-    from trackmania_ghost_ai.pipeline import build_worker
+    from trackmania_ghost_ai.pipeline import run_evaluation
 
-    logger = logging.getLogger(__name__)
-
-    wkr = build_worker(cfg)
-
-    if args.weights:
-        import torch
-
-        state = torch.load(args.weights, map_location="cpu")
-        logger.info("Loaded weights from %s", args.weights)
-
-    logger.info("Running %d evaluation episodes ...", args.episodes)
-    wkr.run(test_episode_interval=1)
+    try:
+        run_evaluation(cfg, args.weights, args.episodes)
+    except KeyboardInterrupt:
+        logging.getLogger(__name__).info("Evaluation stopped.")

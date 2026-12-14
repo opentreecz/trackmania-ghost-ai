@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-import types
-
 import pytest
 
 from trackmania_ghost_ai.cli import _build_train_parser, _require_virtual_gamepad
@@ -41,12 +38,13 @@ class TestRequireVirtualGamepad:
         def check_virtual_gamepad():
             raise RuntimeError("Cannot create TMRL's virtual Xbox 360 controller")
 
-        environment = types.ModuleType("trackmania_ghost_ai.environment")
-        environment.check_virtual_gamepad = check_virtual_gamepad
-        monkeypatch.setitem(sys.modules, "trackmania_ghost_ai.environment", environment)
+        monkeypatch.setattr(
+            "trackmania_ghost_ai.cli.check_virtual_gamepad", check_virtual_gamepad
+        )
 
         with pytest.raises(SystemExit) as excinfo:
             _require_virtual_gamepad()
 
         assert excinfo.value.code == 1
         assert "Cannot create TMRL's virtual Xbox 360 controller" in caplog.text
+        assert "check_env.cmd" in caplog.text
