@@ -43,12 +43,12 @@ def preprocess_obs(obs: tuple[np.ndarray, ...]) -> tuple[np.ndarray, ...]:
 # ---------------------------------------------------------------------------
 
 
-def make_rtgym_config(cfg: Config, human: bool = False) -> dict[str, Any]:
+def make_rtgym_config(cfg: Config, human: bool = False, takeover=None) -> dict[str, Any]:
     """Build the rtgym configuration dict from project config."""
     config = rtgym.DEFAULT_CONFIG_DICT.copy()
     config.update(
         {
-            "interface": resolve_tmrl_interface(cfg, human=human),
+            "interface": resolve_tmrl_interface(cfg, human=human, takeover=takeover),
             "time_step_duration": cfg.environment.rtgym.time_step_duration,
             "start_obs_capture": cfg.environment.rtgym.start_obs_capture,
             "act_buf_len": cfg.environment.rtgym.act_buf_len,
@@ -62,7 +62,7 @@ def make_rtgym_config(cfg: Config, human: bool = False) -> dict[str, Any]:
     return config
 
 
-def resolve_tmrl_interface(cfg: Config, human: bool = False):
+def resolve_tmrl_interface(cfg: Config, human: bool = False, takeover=None):
     """Resolve the configured TMRL interface name to the callable rtgym expects.
 
     ``rtgym`` expects ``config["interface"]`` to be a class/callable, not a
@@ -89,6 +89,7 @@ def resolve_tmrl_interface(cfg: Config, human: bool = False):
     interface_cls = with_driving_rules(
         base_cls,
         human=human,
+        takeover=takeover,
         brake_min_speed=cfg.environment.brake_min_speed,
         backward_penalty=cfg.reward.backward_penalty,
     )
@@ -100,7 +101,7 @@ def resolve_tmrl_interface(cfg: Config, human: bool = False):
     )
 
 
-def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backward_penalty: float):
+def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backward_penalty: float, takeover=None):
     """Subclass a TMRL LIDAR interface with this project's driving rules.
 
     - Brake is ignored below ``brake_min_speed``: in TrackMania, braking while
@@ -113,12 +114,13 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
 
     class GhostInterface(base_cls):
         _speed = 0.0
+        _manual = human
 
         def grab_lidar_speed_and_data(self):
             result = super().grab_lidar_speed_and_data()
             data = result[-1]
             self._speed = float(data[0])
-            if human:
+            if human or takeover:
                 self._input = human_action(data)
                 self._finished = bool(data[8])
             return result
@@ -126,6 +128,13 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
         def send_control(self, control):
             if human:
                 return
+            if takeover:
+                manual = takeover()
+                if manual != self._manual:
+                    logger.info("Driver: %s", "YOU" if manual else "AI")
+                self._manual = manual
+                if manual:
+                    control = self.get_default_action()
             if (
                 control is not None
                 and brake_min_speed > 0
@@ -139,8 +148,8 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
         def get_obs_rew_terminated_info(self):
             start_index = self.reward_function.cur_idx
             obs, rew, terminated, info = super().get_obs_rew_terminated_info()
-            if human:
-                info.update(action=self._input, finished=self._finished)
+            if human or takeover:
+                info.update(action=self._input, finished=self._finished, human=self._manual)
             # TMRL pays 1/100 per trajectory point gained and nothing for points lost.
             points_lost = start_index - self.reward_function.cur_idx
             if backward_penalty > 0 and points_lost > 0:
@@ -151,7 +160,7 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
     return GhostInterface
 
 
-def make_env_cls(cfg: Config, human: bool = False):
+def make_env_cls(cfg: Config, human: bool = False, takeover=None):
     """Return a partially-initialised ``GenericGymEnv`` class.
 
     This is the ``env_cls`` expected by tmrl's ``RolloutWorker`` and
@@ -160,7 +169,7 @@ def make_env_cls(cfg: Config, human: bool = False):
     """
     gym_kwargs = {
         "id": "real-time-gym-ts-v1",
-        "gym_kwargs": {"config": make_rtgym_config(cfg, human=human)},
+        "gym_kwargs": {"config": make_rtgym_config(cfg, human=human, takeover=takeover)},
     }
     env_cls = _partial(GenericGymEnv, **gym_kwargs)
 

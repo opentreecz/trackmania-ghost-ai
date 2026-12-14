@@ -148,12 +148,14 @@ def worker() -> None:
         default=10,
         help="Run a test episode every N training episodes",
     )
-    parser.add_argument(
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument(
         "--record-demo",
         action="store_true",
         help="Drive yourself: record your laps to TmrlData/demos for training "
         "(the AI does not drive and no server is needed)",
     )
+    recording.add_argument("--assist", action="store_true", help="Hold F8 to take over from the AI (Windows)")
     args = parser.parse_args()
     _setup_logging(args.verbose)
 
@@ -161,10 +163,12 @@ def worker() -> None:
     sync_tmrl_config(cfg)
     _require_virtual_gamepad()
 
-    if args.record_demo:
+    if args.record_demo or args.assist:
+        if args.assist and sys.platform != "win32":
+            parser.error("--assist requires Windows")
         from trackmania_ghost_ai.pipeline import record_demos
 
-        record_demos(cfg)
+        record_demos(cfg, assisted=args.assist)
         return
 
     from trackmania_ghost_ai.pipeline import build_worker
@@ -187,7 +191,7 @@ def evaluate() -> None:
         type=str,
         default=None,
         help="Weights to drive with: a .tmod path, or a file name in TmrlData/weights "
-        "(default: the run's latest weights, TmrlData/weights/<run name>.tmod)",
+        "(default: latest trainer weights, falling back to worker weights)",
     )
     parser.add_argument(
         "--episodes",

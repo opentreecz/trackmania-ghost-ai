@@ -16,14 +16,17 @@ import logging
 import signal
 import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
+import torch
 from tmrl.custom.custom_algorithms import SpinupSacAgent
 from tmrl.networking import dump_run_instance
 from tmrl.training_offline import TorchTrainingOffline
 
 from trackmania_ghost_ai.config import Config, resolve_weights_path
 from trackmania_ghost_ai.demos import add_demos_to_memory
+from trackmania_ghost_ai.memory import upgrade_memory
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ class _Session:
     """State of this trainer process; never pickled into checkpoints."""
 
     checkpoint_path: str | None = None
+    actor_path: Path | None = None
     save_every_s: float = 0.0
     last_save: float = 0.0
     stop_requested: bool = False
@@ -47,21 +51,32 @@ class _Session:
 SESSION = _Session()
 
 
-def configure_session(cfg: Config, checkpoint_path) -> None:
+def configure_session(cfg: Config, checkpoint_path, actor_path=None) -> None:
     global SESSION
     SESSION = _Session(
         checkpoint_path=str(checkpoint_path),
+        actor_path=actor_path,
         save_every_s=cfg.checkpoint.save_every_minutes * 60.0,
         last_save=time.monotonic(),
     )
+
+
+def save_checkpoint(run_instance, checkpoint_path):
+    """Also export the current policy for standalone assistance between broadcasts."""
+    dump_run_instance(run_instance, checkpoint_path)
+    path = SESSION.actor_path
+    if path is not None:
+        tmp = path.with_suffix(".tmp")
+        run_instance.agent.get_actor().save(str(tmp))
+        tmp.replace(path)
+    SESSION.last_save = time.monotonic()
 
 
 def save_run(run_instance) -> None:
     if not SESSION.checkpoint_path:
         return
     started = time.monotonic()
-    dump_run_instance(run_instance, SESSION.checkpoint_path)
-    SESSION.last_save = time.monotonic()
+    save_checkpoint(run_instance, SESSION.checkpoint_path)
     logger.info(
         "Saved training progress to %s (%.1f s).",
         SESSION.checkpoint_path,
@@ -77,7 +92,32 @@ class GhostSacAgent(SpinupSacAgent):
     so their early, random estimates cannot spoil it.
     """
 
+    def imitate(self, obs, actions, optimizer, weight=1.0):
+        predicted, _ = self.model.actor(obs, test=True, with_logprob=False)
+        # Released pedals are zero in telemetry; SAC can also release them
+        # with any negative command. Preserve that margin instead of targeting 0.
+        pedals = torch.where(actions[:, :2] > 0, actions[:, :2], -0.5)
+        target = torch.cat((pedals, actions[:, 2:]), dim=1)
+        loss = torch.nn.functional.mse_loss(predicted, target)
+        optimizer.zero_grad()
+        (weight * loss).backward()
+        optimizer.step()
+        return loss.detach().item()
+
     def train(self, batch):
+        if len(batch) == 6:
+            return self._sac_step(batch)
+        *samples, count = batch
+        frozen = getattr(self, "actor_frozen_steps", 0)
+        stats = self._sac_step(samples)
+        if not frozen and self.imitation_weight:
+            obs = tuple(x[:count] for x in samples[0])
+            stats["loss_imitation"] = self.imitate(
+                obs, samples[1][:count], self.pi_optimizer, self.imitation_weight
+            )
+        return stats
+
+    def _sac_step(self, batch):
         frozen = getattr(self, "actor_frozen_steps", 0)
         if frozen <= 0:
             return super().train(batch)
@@ -139,8 +179,6 @@ def compatible_weights(actor, path):
         logger.warning("Pretrained actor %s not found; the new run starts from random weights.", path)
         return None
 
-    import torch
-
     state_dict = torch.load(path, map_location="cpu", weights_only=True)
     current = actor.state_dict()
     if current.keys() != state_dict.keys() or any(
@@ -183,6 +221,18 @@ def make_run_factory(training_cls, cfg: Config):
         run_instance.settings_fingerprint = settings_fingerprint(cfg)
         load_pretrained_actor(run_instance.agent, cfg)
         add_demos_to_memory(run_instance, cfg)
+        agent = run_instance.agent
+        agent.imitation_weight = cfg.demos.imitation_weight
+        memory = run_instance.memory
+        if memory.human_count and cfg.demos.pretrain_steps:
+            logger.info("Imitating your driving for %d updates.", cfg.demos.pretrain_steps)
+            optimizer = torch.optim.Adam(agent.model.actor.parameters(), lr=agent.lr_actor)
+            for _ in range(cfg.demos.pretrain_steps):
+                batch = memory.collate(memory.human_samples(memory.batch_size), memory.device)
+                agent.imitate(batch[0], batch[1], optimizer)
+                if SESSION.stop_requested:
+                    break
+            agent.model_target.actor.load_state_dict(agent.model.actor.state_dict())
         return run_instance
 
     return start_run
@@ -195,6 +245,12 @@ def update_resumed_run(run_instance, run_cls, cfg: Config):
         run_instance.__class__ = GhostTrainingOffline
     if type(run_instance.agent) is SpinupSacAgent:
         run_instance.agent.__class__ = GhostSacAgent
+    upgrade_memory(run_instance.memory)
+    run_instance.agent.imitation_weight = cfg.demos.imitation_weight
+    if getattr(run_instance, "loaded_demos", None):
+        logger.warning("Legacy replay includes unlabelled demos. Use a new run.name for an exact split.")
+    logger.info("Resumed %d updates and %d replay transitions.",
+                run_instance.total_updates, len(run_instance.memory))
     if getattr(run_instance, "settings_fingerprint", None) != settings_fingerprint(cfg):
         logger.warning(
             "This run started with different algorithm/memory/training settings than "

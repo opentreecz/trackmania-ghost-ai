@@ -24,35 +24,22 @@ def test_recording_uses_player_input_and_requires_finish(finished, gas, keep):
 
 
 def test_trajectory_mismatch_and_duplicate_import(tmp_path, monkeypatch):
-    import sys
-
-    class Buffer:
-        def __init__(self, maxlen):
-            self.memory = []
-
-        def append_sample(self, sample):
-            self.memory.append(sample)
-
-        def __len__(self):
-            return len(self.memory)
-
-    monkeypatch.setitem(sys.modules, "tmrl.networking", SimpleNamespace(Buffer=Buffer))
     monkeypatch.setattr(demos, "TMRL_DATA_DIR", tmp_path)
     route = tmp_path / "reward" / "reward.pkl"
     route.parent.mkdir()
     route.write_bytes(b"route A")
     cfg = Config()
-    b = Buffer(10)
+    b = SimpleNamespace(memory=[])
     for i in range(10):
-        b.append_sample(([1, 0, i / 10], (np.array([i]), np.ones(19)), i, i == 9, False, {}))
+        b.memory.append(([1, 0, i / 10], (np.array([i]), np.ones(19)), i, i == 9, False, {}))
     demos.save_demo(b, cfg, demos.demos_dir(cfg))
-    imported = []
-    run = SimpleNamespace(memory=SimpleNamespace(append_buffer=imported.append), total_samples=0)
+    run = SimpleNamespace(memory=SimpleNamespace(batch_size=256), total_samples=0)
     route.write_bytes(b"route B")
     assert demos.add_demos_to_memory(run, cfg) == 0
     route.write_bytes(b"route A")
     assert demos.add_demos_to_memory(run, cfg) == 9
     assert demos.add_demos_to_memory(run, cfg) == 0
-    assert run.total_samples == 9 and len(imported) == 1
-    assert imported[0].memory[-1][3] and not imported[0].memory[-2][3]
-    np.testing.assert_allclose(imported[0].memory[5][0], [1, 0, 0.5])
+    assert run.total_samples == 0 and run.memory.human_count == 128
+    pool = run.memory.human_pool
+    assert len(pool) == 9 and pool[-1][4] and not pool[-2][4]
+    np.testing.assert_allclose(pool[4][1], [1, 0, 0.5])

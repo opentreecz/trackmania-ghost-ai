@@ -24,7 +24,7 @@ def human_action(data) -> np.ndarray:
     )
 
 
-def collect_lap(env, buffer, preprocess, compress) -> bool:
+def collect_lap(env, buffer, preprocess, compress, actor=None, history=2) -> bool:
     """Use the same compressed reset and step samples as a RolloutWorker.
 
     The human interface ignores the placeholder action. Replay reconstructs
@@ -33,17 +33,27 @@ def collect_lap(env, buffer, preprocess, compress) -> bool:
     neutral = np.zeros(3, dtype=np.float32)
     obs, _ = env.reset()
     buffer.append_sample(compress(neutral, preprocess(obs), 0, False, False, {}))
-    accelerated = False
+    accelerated = corrected = False
+    previous = [neutral] * history
     while True:
-        obs, reward, done, truncated, info = env.step(neutral)
+        command = neutral
+        if actor is not None:
+            policy_obs = (*preprocess(obs)[:-history], *previous)
+            command = actor.act_(policy_obs, test=True)
+        obs, reward, done, truncated, info = env.step(command)
         action = info["action"]
+        previous = [*previous[1:], action]
+        human = info.get("human", True)
+        corrected |= human
         accelerated |= bool(action[0] > 0)
-        buffer.append_sample(compress(action, preprocess(obs), reward, done, truncated, {}))
+        buffer.append_sample(compress(action, preprocess(obs), reward, done, truncated, {"human": human}))
         buffer.stat_train_steps += 1
         buffer.stat_train_return += reward
         if buffer.stat_train_steps % 20 == 0:
-            logger.info("Your input: gas %.2f brake %.2f steer %+.2f", *action)
+            logger.info("%s input: gas %.2f brake %.2f steer %+.2f", "Your" if human else "AI", *action)
         if done or truncated:
+            if actor is not None:
+                return corrected and accelerated
             return done and info["finished"] and accelerated
 
 
@@ -67,7 +77,7 @@ def recording_settings(cfg: Config) -> str:
 def save_demo(buffer, cfg: Config, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"lap-{datetime.now():%Y%m%d-%H%M%S-%f}.npz"
-    actions, observations, rewards, _, _, _ = zip(*buffer.memory)
+    actions, observations, rewards, terminated, _, infos = zip(*buffer.memory)
     tmp = path.with_suffix(".tmp")
     with tmp.open("wb") as stream:
         np.savez_compressed(
@@ -75,53 +85,98 @@ def save_demo(buffer, cfg: Config, directory: Path) -> Path:
             actions=np.asarray(actions, dtype=np.float32),
             observations=np.asarray([np.concatenate(o) for o in observations], dtype=np.float32),
             rewards=np.asarray(rewards, dtype=np.float32),
+            human=np.array([False] + [i.get("human", True) for i in infos[1:]], dtype=bool),
+            terminal=bool(terminated[-1]),
         )
     tmp.replace(path)
     return path
 
 
 def _read_lap(path, settings, cfg):
-    from tmrl.networking import Buffer
-
     with np.load(path, allow_pickle=False) as lap:
         if lap["settings"].item() != settings:
             raise ValueError("different reward trajectory or recording settings")
         actions, obs, rewards = lap["actions"], lap["observations"], lap["rewards"]
+        # Original RecordDemo files contain only human driving.
+        human = lap["human"] if "human" in lap else np.ones(len(actions), dtype=bool)
+        terminal = bool(lap["terminal"].item()) if "terminal" in lap else True
     n = len(actions)
     progress = tmrl_interface_name(cfg.environment.interface) == "TM20LIDARPROGRESS"
     if (n <= max(cfg.environment.img_hist_len, cfg.environment.rtgym.act_buf_len) + 1
+            or human.shape != (n,) or human.dtype != np.bool_ or not human[1:].any()
             or actions.shape != (n, 3) or obs.shape != (n, 21 if progress else 20)
             or rewards.shape != (n,) or np.any(np.abs(actions) > 1)
             or not all(x.dtype == np.float32 and np.isfinite(x).all() for x in (actions, obs, rewards))):
         raise ValueError("invalid lap data")
-    buffer = Buffer(maxlen=n)
-    for i, row in enumerate(obs):
-        observation = (row[:1], row[1:2], row[2:]) if progress else (row[:1], row[1:])
-        buffer.append_sample((actions[i], observation, rewards[i], i == n - 1, False, {}))
-    return buffer
+    return actions, obs, rewards, human, terminal
+
+
+class HumanReplay:
+    """Compact, checkpointed laps. AI context is retained but never sampled as expert."""
+
+    def __init__(self, cfg):
+        self.settings = recording_settings(cfg)
+        self.frames = cfg.environment.img_hist_len
+        self.history = cfg.environment.rtgym.act_buf_len
+        self.laps = {}
+        self.indices = []
+
+    def __len__(self):
+        return len(self.indices)
+
+    def add(self, name, lap):
+        self.laps[name] = lap
+        self.indices.extend((name, int(i)) for i in np.flatnonzero(lap[3]) if i > 0)
+
+    def __getitem__(self, index):
+        name, i = self.indices[index]
+        actions, obs, rewards, _, terminal = self.laps[name]
+
+        def state(t):
+            # Pad from the reset observation, never from another lap.
+            frames = obs[np.maximum(0, np.arange(t + 1 - self.frames, t + 1)), -19:]
+            previous = actions[np.maximum(0, np.arange(t + 1 - self.history, t + 1))]
+            features = tuple(obs[t, j:j+1] for j in range(obs.shape[1] - 19))
+            return (*features, frames.flatten(), *previous)
+
+        last = i == len(actions) - 1
+        return (state(i-1), actions[i], rewards[i], state(i),
+                np.float32(last and terminal), np.float32(last and not terminal))
 
 
 def add_demos_to_memory(run_instance, cfg: Config) -> int:
     """Remember imports in the checkpoint so resuming does not duplicate laps."""
-    if not cfg.demos.use_in_training:
+    memory = run_instance.memory
+    memory.human_count = 0
+    if not cfg.demos.use_in_training or not cfg.demos.human_fraction:
         return 0
     directory = demos_dir(cfg)
-    loaded = vars(run_instance).setdefault("loaded_demos", set())
-    paths = [p for p in sorted(directory.glob("lap-*.npz")) if p.name not in loaded]
-    if not paths:
+    pool = getattr(memory, "human_pool", None)
+    paths = sorted(directory.glob("lap-*.npz"))
+    if not paths and not pool:
+        logger.info("No demonstrations found. Using AI-only replay.")
         return 0
-    settings = recording_settings(cfg)
+    if not pool:
+        pool = memory.human_pool = HumanReplay(cfg)
+    elif (pool.settings != recording_settings(cfg) or pool.frames != cfg.environment.img_hist_len
+          or pool.history != cfg.environment.rtgym.act_buf_len):
+        raise ValueError("Checkpoint demonstrations use a different trajectory or settings. Use a new run.name.")
     samples = laps = 0
     for path in paths:
+        if path.name in pool.laps:
+            continue
         try:
-            buffer = _read_lap(path, settings, cfg)
+            lap = _read_lap(path, pool.settings, cfg)
         except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile) as exc:
             logger.warning("Skipping demo %s: %s", path.name, exc)
             continue
-        run_instance.memory.append_buffer(buffer)
-        run_instance.total_samples += len(buffer) - 1
-        loaded.add(path.name)
-        samples += len(buffer) - 1
+        before = len(pool)
+        pool.add(path.name, lap)
+        samples += len(pool) - before
         laps += 1
     logger.info("Added %d recorded laps (%d transitions) from %s to replay.", laps, samples, directory)
+    if pool:
+        memory.human_count = min(memory.batch_size - 1, round(memory.batch_size * cfg.demos.human_fraction))
+        logger.info("Assisted replay: %d human + %d AI per batch (%d human transitions).",
+                    memory.human_count, memory.batch_size - memory.human_count, len(pool))
     return samples

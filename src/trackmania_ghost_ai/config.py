@@ -168,7 +168,16 @@ class CheckpointConfig:
 @dataclass
 class DemosConfig:
     dir: str | None = None  # None = TmrlData/demos
-    use_in_training: bool = True  # add your recorded laps to the replay memory
+    use_in_training: bool = True
+    human_fraction: float = 0.5
+    pretrain_steps: int = 200
+    imitation_weight: float = 0.1
+
+    def __post_init__(self):
+        if not 0 <= self.human_fraction < 1:
+            raise ValueError("demos.human_fraction must be in [0, 1)")
+        if self.pretrain_steps < 0 or self.imitation_weight < 0:
+            raise ValueError("Demo pretraining steps and imitation weight must be nonnegative")
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 # =============================================================================
 [CmdletBinding()]
 param(
-    [ValidateSet("Train", "Evaluate", "RecordReward", "RecordDemo", "CheckEnv")]
+    [ValidateSet("Train", "Evaluate", "RecordReward", "RecordDemo", "Assist", "CheckEnv")]
     [string]$Action = "Train",
     [ValidateSet("Local", "Split", "Worker", "WslWorker")]
     [string]$Mode = "Local",
@@ -67,6 +67,15 @@ if (-not $SkipPrompt) {
 Write-Step "Step 2: Starting Trackmania Ghost AI ($Action)"
 
 switch ($Action) {
+    "Assist" {
+        Add-VenvToPath
+        $exe = Get-VenvScript -CommandName "tm-worker"
+        Write-Info "Hold F8 to drive. Center controls before releasing F8 to return to AI."
+        Write-Info "Corrections save at episode end. Press Ctrl+C here to stop."
+        Start-DelayedTrackmaniaFocus -DelaySeconds $FocusDelaySeconds
+        & $exe --config $configPath --assist
+        exit $LASTEXITCODE
+    }
     "RecordDemo" {
         Add-VenvToPath
         $exe = Get-VenvScript -CommandName "tm-worker"

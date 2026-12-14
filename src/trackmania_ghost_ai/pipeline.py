@@ -40,6 +40,7 @@ from trackmania_ghost_ai.training import (
     configure_session,
     make_run_factory,
     run_trainer,
+    save_checkpoint,
     update_resumed_run,
 )
 
@@ -110,12 +111,13 @@ def build_server(cfg: Config) -> Server:
     )
 
 
-def build_worker(cfg: Config, *, standalone: bool = False, weights: Path | None = None) -> RolloutWorker:
+def build_worker(cfg: Config, *, standalone: bool = False, weights: Path | None = None,
+                 takeover=None) -> RolloutWorker:
     """Create a rollout worker (data collector).
 
     ``standalone=True``: no server connection (evaluation).
     """
-    env_cls = make_env_cls(cfg)
+    env_cls = make_env_cls(cfg, takeover=takeover)
     model_path = weights or _worker_model_path(cfg)
     model_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -184,7 +186,7 @@ def build_trainer(cfg: Config) -> Trainer:
     checkpoint_path = _trainer_checkpoint_path(cfg)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    configure_session(cfg, checkpoint_path)
+    configure_session(cfg, checkpoint_path, model_path)
     return Trainer(
         training_cls=training_cls,
         server_ip=cfg.networking.server_ip,
@@ -192,6 +194,7 @@ def build_trainer(cfg: Config) -> Trainer:
         password=cfg.networking.password,
         model_path=str(model_path),
         checkpoint_path=str(checkpoint_path),
+        dump_run_instance_fn=save_checkpoint,
         updater_fn=_partial(update_resumed_run, cfg=cfg),
     )
 
@@ -236,7 +239,7 @@ def run_local(cfg: Config) -> None:
 # ---------------------------------------------------------------------------
 
 
-def record_demos(cfg: Config) -> None:
+def record_demos(cfg: Config, assisted: bool = False) -> None:
     """Let the player drive and save every episode as a demo for training.
 
     Episodes end like the AI's: at the finish line, after a few seconds
@@ -248,29 +251,46 @@ def record_demos(cfg: Config) -> None:
 
     compress = _sample_compressor(cfg)
     preprocess = _obs_preprocessor(cfg)
-    logger.info(
-        "Recording your driving to %s. Drive through the finish to save a lap. "
-        "Press Ctrl+C to stop.",
-        directory,
-    )
+    actor = None
+    if assisted:
+        import ctypes
+
+        key_state = ctypes.windll.user32.GetAsyncKeyState
+        paths = [_trainer_model_path(cfg), _worker_model_path(cfg)]
+        if cfg.algorithm.pretrained_actor:
+            paths.append(resolve_weights_path(cfg.algorithm.pretrained_actor))
+        weights = next((p for p in paths if p.is_file()), None)
+        if weights is None:
+            raise FileNotFoundError("Train a driver or configure pretrained_actor before Assist.")
+        logger.info("Assist: %s. Hold F8 to correct, release to resume AI.", weights)
+        worker = build_worker(cfg, standalone=True, weights=weights,
+                              takeover=lambda: bool(key_state(0x77) & 0x8000))
+        environment, actor = worker.env, worker.actor
+    else:
+        environment = make_env_cls(cfg, human=True)()
+        logger.info("Drive through the finish to save a lap.")
+    logger.info("Recording to %s. Press Ctrl+C to stop.", directory)
     saved = 0
     try:
-        with make_env_cls(cfg, human=True)() as env:
+        with environment as env:
             while True:
                 buffer = Buffer(maxlen=cfg.environment.rtgym.ep_max_length + 1)
-                if not collect_lap(env, buffer, preprocess, compress):
-                    logger.info("Not saved: no finish or no gas input. Try again.")
+                if not collect_lap(env, buffer, preprocess, compress, actor, cfg.environment.rtgym.act_buf_len):
+                    logger.info("Not saved: no correction or gas." if assisted else "Not saved: no finish or gas.")
                     continue
                 path = save_demo(buffer, cfg, directory)
                 saved += 1
-                logger.info("Saved lap %d: %d steps -> %s", saved, buffer.stat_train_steps, path)
+                logger.info("Saved %s %d: %d steps -> %s", "assistance" if assisted else "lap",
+                            saved, buffer.stat_train_steps, path)
     except KeyboardInterrupt:
         logger.info("Stopped recording. %d lap(s) saved in %s.", saved, directory)
 
 
 def run_evaluation(cfg: Config, weights: str | None, episodes: int) -> None:
     """Let the AI drive ``episodes`` test episodes without collecting training data."""
-    path = resolve_weights_path(weights) if weights else _worker_model_path(cfg)
+    path = resolve_weights_path(weights) if weights else _trainer_model_path(cfg)
+    if not weights and not path.is_file():
+        path = _worker_model_path(cfg)
     if not path.is_file():
         raise FileNotFoundError(path)
     worker = build_worker(cfg, standalone=True, weights=path)

@@ -7,6 +7,7 @@ defaults and optional extensions (e.g. Prioritized Experience Replay).
 from __future__ import annotations
 
 import logging
+import random
 from functools import partial as _partial
 
 from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
@@ -14,6 +15,39 @@ from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
 
 logger = logging.getLogger(__name__)
+
+
+class AssistedReplay:
+    """Keep online replay circular and human examples outside its eviction policy."""
+
+    human_count = 0
+
+    def human_samples(self, count):
+        return [self.human_pool[random.randrange(len(self.human_pool))] for _ in range(count)]
+
+    def sample(self):
+        if not self.human_count:
+            return super().sample()
+        batch = self.human_samples(self.human_count)
+        batch.extend(self[random.randrange(len(self))] for _ in range(self.batch_size - len(batch)))
+        # The actor's supervised loss uses only the leading human rows.
+        return (*self.collate(batch, self.device), self.human_count)
+
+
+class AssistedLidar(AssistedReplay, MemoryTMLidar):
+    pass
+
+
+class AssistedProgress(AssistedReplay, MemoryTMLidarProgress):
+    pass
+
+
+def upgrade_memory(memory):
+    """Preserve old replay data and optimizer progress when adding the new sampler."""
+    if type(memory) is MemoryTMLidar:
+        memory.__class__ = AssistedLidar
+    elif type(memory) is MemoryTMLidarProgress:
+        memory.__class__ = AssistedProgress
 
 
 def make_memory_cls(cfg: Config):
@@ -31,9 +65,9 @@ def make_memory_cls(cfg: Config):
         instantiation by the tmrl ``Trainer``.
     """
     memory_type = (
-        MemoryTMLidarProgress
+        AssistedProgress
         if tmrl_interface_name(cfg.environment.interface) == "TM20LIDARPROGRESS"
-        else MemoryTMLidar
+        else AssistedLidar
     )
 
     memory_cls = _partial(

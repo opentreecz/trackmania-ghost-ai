@@ -126,4 +126,7 @@ checkpoint:
 # ---------------------------------------------------------------------------
 demos:
   dir: null                 # null = TmrlData/demos
-  use_in_training: true     # the trainer adds new laps to its replay memory at startup
+  use_in_training: true
+  human_fraction: 0.5       # 128 human + 128 AI transitions per batch when demos exist
+  pretrain_steps: 200       # imitate demonstrations once on a new run (0 disables)
+  imitation_weight: 0.1     # additional imitation during SAC (0 disables)

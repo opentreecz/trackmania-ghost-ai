@@ -179,13 +179,37 @@ Get-ChildItem "$HOME\TmrlData\demos\lap-*.npz"
 .\scripts\windows\start_all.ps1 -Mode Split
 ```
 
-Look for `Added ... recorded laps` in the Trainer tab. The trainer adds new
-matching files once per run to its regular replay memory. This is off-policy
-training, not direct imitation. Deleting files doesn't undo a previous import.
+Look for `Assisted replay: 128 human + 128 AI per batch` in Trainer. Matching
+laps and corrections live in a separate checkpointed pool. New files load at
+trainer startup. Deleting files doesn't undo a previous import. Without demos,
+training uses only AI data. The default 1,000-sample startup threshold counts
+online experience, not demonstrations.
+
+`demos.human_fraction: 0.5` controls the split. New runs with demos start with
+200 supervised updates (`pretrain_steps`). After the critic warm-up the actor
+also practices the human examples during SAC (`imitation_weight`). Set either
+to zero to disable that part. `use_in_training: false` pauses human sampling
+without removing stored demonstrations. Older checkpoints that already merged
+human laps into online replay retain that mixed history.
+
+To teach corrections, stop the training processes and run:
+
+```powershell
+.\scripts\windows\start_all.ps1 -Action Assist
+```
+
+The latest trainer policy drives, falling back to worker then pretrained weights.
+Keep your physical controls neutral until you hold **F8**. While held, the
+virtual gamepad goes neutral and you drive. Center controls before releasing
+F8. Only takeover frames are teaching targets; surrounding frames supply
+history. Wait for `Saved assistance` at episode end, then Ctrl+C. Corrections
+can be saved even without a finish. Restart training on the same map and run
+name to import them. This is a separate session, not simultaneous training.
+
 Use a new `run.name` in `configs\training.yaml` for a new track or to start
 from the pretrained LIDAR actor instead of resuming an old checkpoint.
-On a new pretrained run the critics learn for 5,000 updates before the actor
-changes. To stop, press Ctrl+C once in Trainer and wait for `Saved training
+On a new pretrained run the critics learn for 5,000 SAC updates before the actor
+resumes learning. To stop, press Ctrl+C once in Trainer and wait for `Saved training
 progress`, then stop Worker and Server. Mid-epoch saves retain updates and
 replay, but the epoch's round counter restarts on resume.
 
