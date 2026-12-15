@@ -6,6 +6,7 @@ Server / Trainer / RolloutWorker pipeline.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -13,7 +14,6 @@ from functools import partial as _partial
 from pathlib import Path
 
 import torch
-
 from tmrl.custom.custom_memories import (
     get_local_buffer_sample_lidar,
     get_local_buffer_sample_lidar_progress,
@@ -22,7 +22,7 @@ from tmrl.custom.tm.tm_preprocessors import (
     obs_preprocessor_tm_lidar_act_in_obs,
     obs_preprocessor_tm_lidar_progress_act_in_obs,
 )
-from tmrl.networking import Server, Trainer, RolloutWorker
+from tmrl.networking import RolloutWorker, Server, Trainer
 
 from trackmania_ghost_ai.agent import make_training_agent_cls
 from trackmania_ghost_ai.config import (
@@ -35,6 +35,7 @@ from trackmania_ghost_ai.demos import demos_dir, save_demo
 from trackmania_ghost_ai.environment import make_env_cls
 from trackmania_ghost_ai.memory import make_memory_cls
 from trackmania_ghost_ai.models import SquashedGaussianMLPActor
+from trackmania_ghost_ai.progress import GhostRolloutWorker, LapRecord
 from trackmania_ghost_ai.training import (
     GhostTrainingOffline,
     configure_session,
@@ -53,6 +54,22 @@ def _worker_model_path(cfg: Config) -> Path:
 
 def _trainer_model_path(cfg: Config) -> Path:
     return TMRL_DATA_DIR / "weights" / f"{cfg.run.name}_t.tmod"
+
+
+def _best_model_path(cfg: Config) -> Path:
+    return TMRL_DATA_DIR / "weights" / f"{cfg.run.name}_best.tmod"
+
+
+def _episode_log_path(cfg: Config) -> Path:
+    return TMRL_DATA_DIR / "stats" / f"{cfg.run.name}_episodes.csv"
+
+
+def _route_id() -> str | None:
+    """Identify the reward route, so a best lap is only compared on its own route."""
+    try:
+        return hashlib.sha256((TMRL_DATA_DIR / "reward" / "reward.pkl").read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def _worker_model_history_path(cfg: Config) -> Path:
@@ -112,10 +129,11 @@ def build_server(cfg: Config) -> Server:
 
 
 def build_worker(cfg: Config, *, standalone: bool = False, weights: Path | None = None,
-                 takeover=None) -> RolloutWorker:
+                 takeover=None, save_best: bool = True) -> RolloutWorker:
     """Create a rollout worker (data collector).
 
     ``standalone=True``: no server connection (evaluation).
+    ``save_best``: save the driver of each new best lap (training workers).
     """
     env_cls = make_env_cls(cfg, takeover=takeover)
     model_path = weights or _worker_model_path(cfg)
@@ -127,7 +145,17 @@ def build_worker(cfg: Config, *, standalone: bool = False, weights: Path | None 
         activation=getattr(torch.nn, cfg.algorithm.actor.activation),
     )
 
-    worker = RolloutWorker(
+    lap_record = LapRecord(
+        _episode_log_path(cfg),
+        _best_model_path(cfg),
+        cfg.environment.rtgym.time_step_duration,
+        route=_route_id(),
+        save_best=save_best,
+    )
+    worker = GhostRolloutWorker(
+        lap_record=lap_record,
+        launch_steps=cfg.environment.launch_steps,
+        brake_min_speed=cfg.environment.brake_min_speed,
         env_cls=env_cls,
         actor_module_cls=actor_cls,
         sample_compressor=_sample_compressor(cfg),
@@ -247,6 +275,7 @@ def record_demos(cfg: Config, assisted: bool = False) -> None:
     """
     directory = demos_dir(cfg)
     from tmrl.networking import Buffer
+
     from trackmania_ghost_ai.demos import collect_lap
 
     compress = _sample_compressor(cfg)
@@ -263,7 +292,7 @@ def record_demos(cfg: Config, assisted: bool = False) -> None:
         if weights is None:
             raise FileNotFoundError("Train a driver or configure pretrained_actor before Assist.")
         logger.info("Assist: %s. Hold F8 to correct, release to resume AI.", weights)
-        worker = build_worker(cfg, standalone=True, weights=weights,
+        worker = build_worker(cfg, standalone=True, weights=weights, save_best=False,
                               takeover=lambda: bool(key_state(0x77) & 0x8000))
         environment, actor = worker.env, worker.actor
     else:
@@ -275,8 +304,10 @@ def record_demos(cfg: Config, assisted: bool = False) -> None:
         with environment as env:
             while True:
                 buffer = Buffer(maxlen=cfg.environment.rtgym.ep_max_length + 1)
-                if not collect_lap(env, buffer, preprocess, compress, actor, cfg.environment.rtgym.act_buf_len):
-                    logger.info("Not saved: no correction or gas." if assisted else "Not saved: no finish or gas.")
+                history = cfg.environment.rtgym.act_buf_len
+                if not collect_lap(env, buffer, preprocess, compress, actor, history):
+                    logger.info("Not saved: no correction or gas." if assisted
+                                else "Not saved: no finish or gas.")
                     continue
                 path = save_demo(buffer, cfg, directory)
                 saved += 1
@@ -286,32 +317,47 @@ def record_demos(cfg: Config, assisted: bool = False) -> None:
         logger.info("Stopped recording. %d lap(s) saved in %s.", saved, directory)
 
 
+def resolve_evaluation_weights(cfg: Config, weights: str | None) -> Path:
+    """``best``, a path or file name, or by default the latest trainer/worker weights."""
+    if weights and weights.strip().lower() == "best":
+        return _best_model_path(cfg)
+    if weights:
+        return resolve_weights_path(weights)
+    path = _trainer_model_path(cfg)
+    return path if path.is_file() else _worker_model_path(cfg)
+
+
 def run_evaluation(cfg: Config, weights: str | None, episodes: int) -> None:
     """Let the AI drive ``episodes`` test episodes without collecting training data."""
-    path = resolve_weights_path(weights) if weights else _trainer_model_path(cfg)
-    if not weights and not path.is_file():
-        path = _worker_model_path(cfg)
+    path = resolve_evaluation_weights(cfg, weights)
     if not path.is_file():
         raise FileNotFoundError(path)
-    worker = build_worker(cfg, standalone=True, weights=path)
+    worker = build_worker(cfg, standalone=True, weights=path, save_best=False)
     logger.info("Evaluating %s for %d episode(s) ...", path, episodes)
 
     step_seconds = cfg.environment.rtgym.time_step_duration
     rewards = []
+    finishes = crashes = 0
     for episode in range(1, episodes + 1):
         worker.run_episode(train=False)
         steps = worker.buffer.stat_test_steps
         rewards.append(worker.buffer.stat_test_return)
+        finishes += worker.episode_finished
+        crashes += worker.episode_crashes
         logger.info(
-            "Episode %d/%d: track reward %.1f in %.1f s",
+            "Episode %d/%d: track reward %.1f in %.1f s (%s, %d crash(es))",
             episode,
             episodes,
             rewards[-1],
             steps * step_seconds,
+            "finished" if worker.episode_finished else "not finished",
+            worker.episode_crashes,
         )
     if rewards:
         logger.info(
-            "Average track reward over %d episode(s): %.1f",
+            "Average track reward over %d episode(s): %.1f; %d finished, %d crash(es).",
             len(rewards),
             sum(rewards) / len(rewards),
+            finishes,
+            crashes,
         )

@@ -12,11 +12,11 @@ from typing import Any
 
 import numpy as np
 import rtgym
-
 from tmrl.envs import GenericGymEnv
 
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
 from trackmania_ghost_ai.demos import human_action
+from trackmania_ghost_ai.shaping import crash_severity, driven_control
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,9 @@ def resolve_tmrl_interface(cfg: Config, human: bool = False, takeover=None):
         takeover=takeover,
         brake_min_speed=cfg.environment.brake_min_speed,
         backward_penalty=cfg.reward.backward_penalty,
+        launch_steps=cfg.environment.launch_steps,
+        crash_speed_drop=cfg.reward.crash_speed_drop,
+        crash_ends_episode=cfg.reward.crash_ends_episode,
     )
     return _partial(
         interface_cls,
@@ -101,13 +104,22 @@ def resolve_tmrl_interface(cfg: Config, human: bool = False, takeover=None):
     )
 
 
-def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backward_penalty: float, takeover=None):
+def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backward_penalty: float,
+                       takeover=None, launch_steps: int = 0, crash_speed_drop: float = 0.0,
+                       crash_ends_episode: bool = False):
     """Subclass a TMRL LIDAR interface with this project's driving rules.
 
     - Brake is ignored below ``brake_min_speed``: in TrackMania, braking while
       (nearly) stopped drives the car in reverse.
+    - The AI's first ``launch_steps`` controls after a reset are full gas and
+      no brake, with the policy's steering, so every episode starts rolling.
     - Moving backwards along the reward trajectory costs ``backward_penalty``
       times what the same distance forwards earns.
+    - A step losing at least ``crash_speed_drop`` speed is a crash: it is
+      marked ``info["crash"]`` and, with ``crash_ends_episode``, ends the
+      episode once the launch is over.
+    - A finish is marked ``info["finished"]``.  Keys are only added when true,
+      so the replay memory's info dicts stay empty for ordinary steps.
     - ``human``: the player drives.  The AI's controls are never sent, and the
       player's inputs travel with the observation from the same plugin packet.
     """
@@ -115,19 +127,29 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
     class GhostInterface(base_cls):
         _speed = 0.0
         _manual = human
+        _steps = 0
+        _finished = False
+        _braking = False
+
+        def reset(self, *args, **kwargs):
+            result = super().reset(*args, **kwargs)
+            self._steps = 0
+            return result
 
         def grab_lidar_speed_and_data(self):
             result = super().grab_lidar_speed_and_data()
             data = result[-1]
             self._speed = float(data[0])
+            self._finished = bool(data[8])
             if human or takeover:
                 self._input = human_action(data)
-                self._finished = bool(data[8])
             return result
 
         def send_control(self, control):
             if human:
                 return
+            self._steps += 1
+            self._braking = False
             if takeover:
                 manual = takeover()
                 if manual != self._manual:
@@ -135,25 +157,30 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
                 self._manual = manual
                 if manual:
                     control = self.get_default_action()
-            if (
-                control is not None
-                and brake_min_speed > 0
-                and control[1] > 0
-                and self._speed < brake_min_speed
-            ):
-                control = np.array(control, dtype=np.float32)
-                control[1] = 0.0
+            if control is not None:
+                launch = 0 if self._manual else launch_steps
+                control = driven_control(control, self._speed, self._steps, launch,
+                                         brake_min_speed)
+            self._braking = control is not None and float(control[1]) > 0
             super().send_control(control)
 
         def get_obs_rew_terminated_info(self):
             start_index = self.reward_function.cur_idx
+            previous_speed = self._speed
             obs, rew, terminated, info = super().get_obs_rew_terminated_info()
             if human or takeover:
                 info.update(action=self._input, finished=self._finished, human=self._manual)
+            elif self._finished:
+                info["finished"] = True
             # TMRL pays 1/100 per trajectory point gained and nothing for points lost.
             points_lost = start_index - self.reward_function.cur_idx
             if backward_penalty > 0 and points_lost > 0:
                 rew -= backward_penalty * points_lost / 100.0
+            braking = self._input[1] > 0 if self._manual else self._braking
+            if crash_severity(previous_speed, self._speed, crash_speed_drop, braking) > 0:
+                info["crash"] = True
+                if crash_ends_episode and not self._manual and self._steps > launch_steps:
+                    terminated = True
             return obs, rew, terminated, info
 
     GhostInterface.__name__ = GhostInterface.__qualname__ = f"Ghost{base_cls.__name__}"
@@ -175,12 +202,13 @@ def make_env_cls(cfg: Config, human: bool = False, takeover=None):
 
     logger.info(
         "Environment: interface=%s, dt=%.3f, act_buf=%d, ep_max=%d, "
-        "brake_min_speed=%.1f, backward_penalty=%.1f, driver=%s",
+        "brake_min_speed=%.1f, launch_steps=%d, backward_penalty=%.1f, driver=%s",
         cfg.environment.interface,
         cfg.environment.rtgym.time_step_duration,
         cfg.environment.rtgym.act_buf_len,
         cfg.environment.rtgym.ep_max_length,
         cfg.environment.brake_min_speed,
+        cfg.environment.launch_steps,
         cfg.reward.backward_penalty,
         "you" if human else "AI",
     )

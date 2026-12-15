@@ -5,13 +5,14 @@ import pytest
 import torch
 from tmrl.networking import Buffer, load_run_instance
 
-from trackmania_ghost_ai import demos, pipeline, training
+from trackmania_ghost_ai import demos, elite, pipeline, training
 from trackmania_ghost_ai.config import Config
 
 
 @pytest.mark.parametrize("mode", ["TM20LIDAR", "TM20LIDARPROGRESS"])
 def test_assisted_resume(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(demos, "TMRL_DATA_DIR", tmp_path)
+    monkeypatch.setattr(elite, "TMRL_DATA_DIR", tmp_path)
     (tmp_path / "reward").mkdir()
     (tmp_path / "reward/reward.pkl").write_bytes(b"test map")
     cfg = Config()
@@ -45,13 +46,15 @@ def test_assisted_resume(tmp_path, monkeypatch, mode):
     run.total_updates = 1
     run.agent.get_actor()
     training.save_run(run)
-    torch.testing.assert_close(torch.load(actor_path, weights_only=True), run.agent.model.actor.state_dict())
+    torch.testing.assert_close(torch.load(actor_path, weights_only=True),
+                               run.agent.model.actor.state_dict())
     file.unlink()
     restored = training.update_resumed_run(load_run_instance(path), None, cfg)
     assert restored.total_updates == 1 and len(restored.memory.human_pool) == 1
     assert restored.agent.pi_optimizer.state
     restored.agent.train(restored.memory.sample())
-    for a, b in zip(restored.agent.get_actor().parameters(), restored.agent.model.actor.parameters()):
+    actor = restored.agent.model.actor
+    for a, b in zip(restored.agent.get_actor().parameters(), actor.parameters()):
         torch.testing.assert_close(a, b)
     cfg.demos.use_in_training = False
     demos.add_demos_to_memory(restored, cfg)

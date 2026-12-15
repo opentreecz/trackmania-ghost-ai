@@ -15,16 +15,15 @@ All sub-tensors are flattened and concatenated before being fed into the MLP.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from math import prod
-from typing import Sequence
 
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.distributions.normal import Normal
-
+import torch.nn.functional as F  # noqa: N812 (PyTorch convention)
 from tmrl.actor import TorchActorModule
+from torch.distributions.normal import Normal
 
 logger = logging.getLogger(__name__)
 

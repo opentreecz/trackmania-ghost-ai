@@ -26,12 +26,14 @@ from tmrl.training_offline import TorchTrainingOffline
 
 from trackmania_ghost_ai.config import Config, resolve_weights_path
 from trackmania_ghost_ai.demos import add_demos_to_memory
+from trackmania_ghost_ai.elite import configure_elite
 from trackmania_ghost_ai.memory import upgrade_memory
+from trackmania_ghost_ai.shaping import Shaping
 
 logger = logging.getLogger(__name__)
 
 
-class TrainingStopped(Exception):
+class TrainingStopped(Exception):  # noqa: N818 (a signal, not an error)
     """Raised at a safe point after Ctrl+C, once the run has been saved."""
 
 
@@ -92,17 +94,38 @@ class GhostSacAgent(SpinupSacAgent):
     so their early, random estimates cannot spoil it.
     """
 
-    def imitate(self, obs, actions, optimizer, weight=1.0):
+    imitation_weight = 0.0
+    imitation_q_filter = False
+
+    def imitate(self, obs, actions, optimizer, weight=1.0, q_filter=False):
+        """One supervised step towards ``actions``; returns ``(loss, accepted share)``.
+
+        ``q_filter``: only imitate rows where both critics rate the example's
+        action above the actor's own, so examples stop pulling once the actor
+        has found something better.
+        """
         predicted, _ = self.model.actor(obs, test=True, with_logprob=False)
         # Released pedals are zero in telemetry; SAC can also release them
         # with any negative command. Preserve that margin instead of targeting 0.
         pedals = torch.where(actions[:, :2] > 0, actions[:, :2], -0.5)
         target = torch.cat((pedals, actions[:, 2:]), dim=1)
-        loss = torch.nn.functional.mse_loss(predicted, target)
+        errors = ((predicted - target) ** 2).mean(dim=1)
+        if q_filter:
+            with torch.no_grad():
+                q_example = torch.min(self.model.q1(obs, actions), self.model.q2(obs, actions))
+                q_actor = torch.min(self.model.q1(obs, predicted), self.model.q2(obs, predicted))
+                keep = (q_example > q_actor).float()
+            accepted = keep.mean().item()
+            if not accepted:
+                return 0.0, 0.0
+            loss = (errors * keep).sum() / keep.sum()
+        else:
+            accepted = 1.0
+            loss = errors.mean()
         optimizer.zero_grad()
         (weight * loss).backward()
         optimizer.step()
-        return loss.detach().item()
+        return loss.detach().item(), accepted
 
     def train(self, batch):
         if len(batch) == 6:
@@ -112,8 +135,9 @@ class GhostSacAgent(SpinupSacAgent):
         stats = self._sac_step(samples)
         if not frozen and self.imitation_weight:
             obs = tuple(x[:count] for x in samples[0])
-            stats["loss_imitation"] = self.imitate(
-                obs, samples[1][:count], self.pi_optimizer, self.imitation_weight
+            stats["loss_imitation"], stats["imitation_accepted"] = self.imitate(
+                obs, samples[1][:count], self.pi_optimizer, self.imitation_weight,
+                q_filter=self.imitation_q_filter,
             )
         return stats
 
@@ -160,7 +184,8 @@ class GhostTrainingOffline(TorchTrainingOffline):
         if SESSION.stop_requested:
             save_run(self)
             raise TrainingStopped
-        if SESSION.save_every_s > 0 and time.monotonic() - SESSION.last_save >= SESSION.save_every_s:
+        elapsed = time.monotonic() - SESSION.last_save
+        if SESSION.save_every_s > 0 and elapsed >= SESSION.save_every_s:
             save_run(self)
 
 
@@ -176,7 +201,8 @@ def settings_fingerprint(cfg: Config) -> str:
 
 def compatible_weights(actor, path):
     if not path.is_file():
-        logger.warning("Pretrained actor %s not found; the new run starts from random weights.", path)
+        logger.warning("Pretrained actor %s not found; the new run starts from random weights.",
+                       path)
         return None
 
     state_dict = torch.load(path, map_location="cpu", weights_only=True)
@@ -213,6 +239,42 @@ def load_pretrained_actor(agent, cfg: Config) -> bool:
     return True
 
 
+def configure_run(run_instance, cfg: Config) -> None:
+    """Apply the settings that follow the config file, for new and resumed runs."""
+    agent, memory = run_instance.agent, run_instance.memory
+    agent.imitation_weight = cfg.demos.imitation_weight
+    agent.imitation_q_filter = cfg.demos.q_filter
+    memory.shaping = Shaping.from_config(cfg.reward)
+    add_demos_to_memory(run_instance, cfg)
+    configure_elite(memory, cfg)
+    if memory.shaping.active:
+        logger.info("Reward shaping: %s", memory.shaping)
+
+
+def pretrain_on_examples(run_instance, cfg: Config) -> None:
+    """Imitate the human and elite laps before reinforcement learning starts."""
+    agent, memory = run_instance.agent, run_instance.memory
+    human = memory.human_count > 0
+    elite = len(memory.elite_pool or ()) if memory.elite_fraction else 0
+    if not (human or elite) or not cfg.demos.pretrain_steps:
+        return
+    if human and elite:
+        share = cfg.demos.human_fraction / (cfg.demos.human_fraction + cfg.elite.fraction)
+        human_rows = min(memory.batch_size - 1, max(1, round(memory.batch_size * share)))
+    else:
+        human_rows = memory.batch_size if human else 0
+    logger.info("Imitating your driving and the elite laps for %d updates.",
+                cfg.demos.pretrain_steps)
+    optimizer = torch.optim.Adam(agent.model.actor.parameters(), lr=agent.lr_actor)
+    for _ in range(cfg.demos.pretrain_steps):
+        samples = memory.expert_samples(human_rows, memory.batch_size - human_rows)
+        batch = memory.collate(samples, memory.device)
+        agent.imitate(batch[0], batch[1], optimizer)
+        if SESSION.stop_requested:
+            break
+    agent.model_target.actor.load_state_dict(agent.model.actor.state_dict())
+
+
 def make_run_factory(training_cls, cfg: Config):
     """Return the callable TMRL's ``Trainer`` uses to start a new run."""
 
@@ -220,19 +282,8 @@ def make_run_factory(training_cls, cfg: Config):
         run_instance = training_cls()
         run_instance.settings_fingerprint = settings_fingerprint(cfg)
         load_pretrained_actor(run_instance.agent, cfg)
-        add_demos_to_memory(run_instance, cfg)
-        agent = run_instance.agent
-        agent.imitation_weight = cfg.demos.imitation_weight
-        memory = run_instance.memory
-        if memory.human_count and cfg.demos.pretrain_steps:
-            logger.info("Imitating your driving for %d updates.", cfg.demos.pretrain_steps)
-            optimizer = torch.optim.Adam(agent.model.actor.parameters(), lr=agent.lr_actor)
-            for _ in range(cfg.demos.pretrain_steps):
-                batch = memory.collate(memory.human_samples(memory.batch_size), memory.device)
-                agent.imitate(batch[0], batch[1], optimizer)
-                if SESSION.stop_requested:
-                    break
-            agent.model_target.actor.load_state_dict(agent.model.actor.state_dict())
+        configure_run(run_instance, cfg)
+        pretrain_on_examples(run_instance, cfg)
         return run_instance
 
     return start_run
@@ -246,9 +297,9 @@ def update_resumed_run(run_instance, run_cls, cfg: Config):
     if type(run_instance.agent) is SpinupSacAgent:
         run_instance.agent.__class__ = GhostSacAgent
     upgrade_memory(run_instance.memory)
-    run_instance.agent.imitation_weight = cfg.demos.imitation_weight
     if getattr(run_instance, "loaded_demos", None):
-        logger.warning("Legacy replay includes unlabelled demos. Use a new run.name for an exact split.")
+        logger.warning("Legacy replay includes unlabelled demos. "
+                       "Use a new run.name for an exact split.")
     logger.info("Resumed %d updates and %d replay transitions.",
                 run_instance.total_updates, len(run_instance.memory))
     if getattr(run_instance, "settings_fingerprint", None) != settings_fingerprint(cfg):
@@ -258,7 +309,7 @@ def update_resumed_run(run_instance, run_cls, cfg: Config):
             "start a new run with the current settings, delete %s (or change run.name).",
             SESSION.checkpoint_path,
         )
-    add_demos_to_memory(run_instance, cfg)
+    configure_run(run_instance, cfg)
     return run_instance
 
 

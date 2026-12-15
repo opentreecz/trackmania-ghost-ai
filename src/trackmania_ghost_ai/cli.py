@@ -155,7 +155,8 @@ def worker() -> None:
         help="Drive yourself: record your laps to TmrlData/demos for training "
         "(the AI does not drive and no server is needed)",
     )
-    recording.add_argument("--assist", action="store_true", help="Hold F8 to take over from the AI (Windows)")
+    recording.add_argument("--assist", action="store_true",
+                           help="Hold F8 to take over from the AI (Windows)")
     args = parser.parse_args()
     _setup_logging(args.verbose)
 
@@ -174,7 +175,8 @@ def worker() -> None:
     from trackmania_ghost_ai.pipeline import build_worker
 
     wkr = build_worker(cfg)
-    logging.getLogger(__name__).info("Worker connecting to %s:%d ...", cfg.networking.server_ip, cfg.networking.server_port)
+    logging.getLogger(__name__).info("Worker connecting to %s:%d ...",
+                                     cfg.networking.server_ip, cfg.networking.server_port)
     wkr.run(test_episode_interval=args.test_interval)
 
 
@@ -190,7 +192,8 @@ def evaluate() -> None:
         "--weights",
         type=str,
         default=None,
-        help="Weights to drive with: a .tmod path, or a file name in TmrlData/weights "
+        help="Weights to drive with: 'best' (the driver of the fastest lap so far), a .tmod "
+        "path, or a file name in TmrlData/weights "
         "(default: latest trainer weights, falling back to worker weights)",
     )
     parser.add_argument(

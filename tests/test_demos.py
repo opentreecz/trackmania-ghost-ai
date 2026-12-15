@@ -9,7 +9,8 @@ from trackmania_ghost_ai import demos
 from trackmania_ghost_ai.config import Config
 
 
-@pytest.mark.parametrize("finished,gas,keep", [(True, 1, True), (True, 0, False), (False, 1, False)])
+@pytest.mark.parametrize("finished,gas,keep",
+                         [(True, 1, True), (True, 0, False), (False, 1, False)])
 def test_recording_uses_player_input_and_requires_finish(finished, gas, keep):
     samples = []
     buffer = SimpleNamespace(append_sample=samples.append, stat_train_steps=0, stat_train_return=0)

@@ -66,6 +66,9 @@ class EnvironmentConfig:
     # Braking while (nearly) stopped reverses the car, so brake is ignored
     # below this raw plugin speed. 0 = allow reversing.
     brake_min_speed: float = 5.0
+    # The AI's first steps after a reset get full gas and no brake (steering
+    # stays with the policy), so every episode starts rolling. 0 = off.
+    launch_steps: int = 20
     rtgym: RtgymConfig = field(default_factory=RtgymConfig)
 
 
@@ -97,6 +100,20 @@ class RewardConfig:
     # penalises moving backwards along it; this charges that movement at this
     # multiple of the progress reward. 0 = TMRL's behaviour.
     backward_penalty: float = 1.0
+    # Applied when the replay memory samples (see shaping.py), so they also
+    # apply to resumed runs and recorded laps. Speeds are raw plugin speeds.
+    crash_speed_drop: float = 2.5  # speed lost in one step that counts as a crash
+    crash_penalty: float = 2.0  # per crash, x1-3 by how hard it was
+    wall_distance: float = 40.0  # LIDAR pixels; closer than this costs reward
+    wall_penalty: float = 0.1  # per step when touching, 0 at wall_distance
+    steer_change_penalty: float = 0.01  # per unit of steering change per step
+    crash_ends_episode: bool = False  # strict: a crash after the launch is terminal
+
+    def __post_init__(self):
+        values = (self.backward_penalty, self.crash_speed_drop, self.crash_penalty,
+                  self.wall_distance, self.wall_penalty, self.steer_change_penalty)
+        if any(value < 0 for value in values):
+            raise ValueError("reward penalties and thresholds must be nonnegative")
 
 
 @dataclass
@@ -172,12 +189,31 @@ class DemosConfig:
     human_fraction: float = 0.5
     pretrain_steps: int = 200
     imitation_weight: float = 0.1
+    # Imitate only where the critics rate the example's action above the
+    # actor's own, so the AI can become better than its examples.
+    q_filter: bool = True
 
     def __post_init__(self):
         if not 0 <= self.human_fraction < 1:
             raise ValueError("demos.human_fraction must be in [0, 1)")
         if self.pretrain_steps < 0 or self.imitation_weight < 0:
             raise ValueError("Demo pretraining steps and imitation weight must be nonnegative")
+
+
+@dataclass
+class EliteConfig:
+    """The AI's fastest finished laps, replayed and imitated like demos."""
+
+    enabled: bool = True
+    dir: str | None = None  # None = TmrlData/elite (shared by runs on the same route)
+    max_laps: int = 5
+    fraction: float = 0.2
+
+    def __post_init__(self):
+        if not 0 <= self.fraction < 1:
+            raise ValueError("elite.fraction must be in [0, 1)")
+        if self.max_laps < 1:
+            raise ValueError("elite.max_laps must be at least 1")
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +236,13 @@ class Config:
     networking: NetworkingConfig = field(default_factory=NetworkingConfig)
     checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
     demos: DemosConfig = field(default_factory=DemosConfig)
+    elite: EliteConfig = field(default_factory=EliteConfig)
+
+    def __post_init__(self):
+        if self.demos.human_fraction + self.elite.fraction >= 1:
+            raise ValueError("demos.human_fraction + elite.fraction must be below 1")
+        if self.environment.launch_steps < 0:
+            raise ValueError("environment.launch_steps must be nonnegative")
 
 
 # ---------------------------------------------------------------------------

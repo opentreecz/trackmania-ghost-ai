@@ -56,10 +56,13 @@ trackmania-ghost-ai/
 │       ├── agent.py           # SAC training agent construction
 │       ├── cli.py             # Console entry points
 │       ├── config.py          # YAML config loader + dataclasses
-│       ├── environment.py     # Environment wrapper and reward shaping
-│       ├── memory.py          # Replay buffer setup
+│       ├── environment.py     # Environment wrapper, launch assist, crash detection
+│       ├── elite.py           # The AI's fastest finished laps (kept and replayed)
+│       ├── memory.py          # Replay buffer: human/elite/AI mix, shaping at sampling
 │       ├── models.py          # MLP Actor, Critic, ActorCritic
-│       └── pipeline.py        # Orchestrator (Server/Worker/Trainer)
+│       ├── pipeline.py        # Orchestrator (Server/Worker/Trainer)
+│       ├── progress.py        # Episode log and best-lap driver
+│       └── shaping.py         # Crash, wall and zig-zag penalties
 ├── tests/
 │   ├── __init__.py
 │   ├── test_config.py
@@ -139,8 +142,9 @@ Run one command at a time in PowerShell from the project root:
 | Train or resume | `.\scripts\windows\start_all.ps1 -Mode Split` | Ctrl+C once in Trainer, wait for `Saved training progress`, then stop Worker and Server |
 
 **50/50 refers to training examples.** With matching recordings, the default
-batch contains 128 human and 128 AI examples. Without them, training uses AI
-experience alone. Keep `run.name` unchanged to resume from the same checkpoint.
+batch contains 128 human examples; once the AI has finished laps, 51 of the
+other 128 come from its fastest laps (`elite.fraction`). Without recordings,
+training uses AI experience alone. Keep `run.name` unchanged to resume from the same checkpoint.
 
 See [Human driving and assisted learning](docs/tutorials/15-human-driving.md)
 for setup, recording checks and how to reuse your data.
@@ -171,10 +175,28 @@ On the **trainer** machine (GPU recommended):
 tm-train --config configs/training.yaml
 ```
 
+### How the AI gets cleaner and faster
+
+- **Calm start:** the AI's first second of every episode is full gas, no
+  brake, with its own steering (`environment.launch_steps`).
+- **Walls cost reward:** sudden speed loss (a crash), driving close to a wall
+  and zig-zag steering are penalised (`reward.crash_*`, `wall_*`,
+  `steer_change_penalty`).
+- **Elite laps:** the 5 fastest finished laps are kept in the checkpoint and
+  in `TmrlData/elite`, replayed in every batch and imitated only where the
+  critics rate them better than the AI's own action. Faster laps replace
+  slower ones, so lap times keep falling.
+- **Saved results:** `TmrlData/weights/<run>_best.tmod` drives the fastest lap
+  so far (`<run>_best.json` has its time); every episode is logged in
+  `TmrlData/stats/<run>_episodes.csv`.
+
+Details and tuning: [Driving skill strategy](docs/plans/driving-skill-strategy.md).
+
 ### Evaluate a trained model
 
 ```bash
 tm-evaluate --episodes 10
+tm-evaluate --weights best    # the driver of the fastest lap so far
 ```
 
 ## Configuration
@@ -190,7 +212,9 @@ All hyperparameters live in `configs/training.yaml`. Key sections:
 | `training`    | Epochs, rounds, gradient steps               |
 | `networking`  | Server IP/port for distributed training      |
 | `checkpoint`  | Timed checkpoint interval in minutes         |
+| `reward`      | Backward, crash, wall and zig-zag penalties   |
 | `demos`       | Recording directory, human fraction and imitation settings |
+| `elite`       | How many of the AI's fastest laps to keep and replay |
 
 ## Tutorials
 

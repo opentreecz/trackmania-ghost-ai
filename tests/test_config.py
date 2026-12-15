@@ -14,7 +14,6 @@ from trackmania_ghost_ai.config import (
     tmrl_interface_name,
 )
 
-
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 

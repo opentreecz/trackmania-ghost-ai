@@ -20,6 +20,7 @@ environment:
   window_height: 488
   img_hist_len: 4          # number of stacked LIDAR frames
   brake_min_speed: 5.0     # raw plugin speed; ignore brake below this to limit reversing (0 = allow)
+  launch_steps: 20         # AI's first steps per episode: full gas, no brake, own steering (0 = off)
   rtgym:
     time_step_duration: 0.05   # 20 Hz control frequency
     start_obs_capture: 0.04
@@ -51,6 +52,17 @@ action:
 reward:
   backward_penalty: 1.0     # moving backwards along the track costs this multiple of
                             # what driving forward earns (0 = free, TMRL's default)
+  # Driving penalties, applied when the trainer samples replay (also to resumed
+  # runs and recorded laps; changing them never invalidates recordings).
+  # For scale: driving forward earns ~0.14 per step at 100 km/h.
+  # See docs/plans/driving-skill-strategy.md for tuning.
+  crash_speed_drop: 2.5     # raw speed lost in one step (0.05 s) that counts as a crash
+                            # (x2 while braking); lower it if walls go uncounted
+  crash_penalty: 2.0        # per crash, x1-3 by how hard it was (0 disables)
+  wall_distance: 40.0       # LIDAR pixels; a closer wall costs reward (0 disables)
+  wall_penalty: 0.1         # per step when touching the wall, 0 at wall_distance
+  steer_change_penalty: 0.01  # per unit of steering change per step (anti zig-zag)
+  crash_ends_episode: false # strict: a crash after the launch ends the episode
 
 # ---------------------------------------------------------------------------
 # Algorithm: Soft Actor-Critic (SAC)
@@ -127,6 +139,18 @@ checkpoint:
 demos:
   dir: null                 # null = TmrlData/demos
   use_in_training: true
-  human_fraction: 0.5       # 128 human + 128 AI transitions per batch when demos exist
+  human_fraction: 0.5       # 128 human transitions per batch when demos exist (rest: elite + AI)
   pretrain_steps: 200       # imitate demonstrations once on a new run (0 disables)
   imitation_weight: 0.1     # additional imitation during SAC (0 disables)
+  q_filter: true            # imitate only where the critics prefer the example's action
+
+# ---------------------------------------------------------------------------
+# Elite laps: the AI's own fastest finished laps
+# ---------------------------------------------------------------------------
+# Kept in the checkpoint and in TmrlData/elite (new runs on the same route
+# start from them), replayed in every batch and imitated with the Q-filter.
+elite:
+  enabled: true
+  dir: null                 # null = TmrlData/elite
+  max_laps: 5               # a faster lap replaces the slowest
+  fraction: 0.2             # share of each batch (human_fraction + fraction < 1)

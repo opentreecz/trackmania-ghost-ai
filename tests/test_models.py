@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-
-from gymnasium.spaces import Box, Tuple as GymTuple
+from gymnasium.spaces import Box
+from gymnasium.spaces import Tuple as GymTuple
 
 from trackmania_ghost_ai.models import (
     MLPActorCritic,
@@ -15,7 +15,6 @@ from trackmania_ghost_ai.models import (
     _build_mlp,
     _obs_dim,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
