@@ -99,10 +99,13 @@ algorithm:
     lr: 0.0003                  # Actor learning rate
     hidden_sizes: [256, 256]    # Actor hidden layer widths
     activation: "ReLU"          # Activation function
+  n_step: 3                     # Critics learn n-step returns (1 = one-step SAC)
   critic:
     lr: 0.00005                 # Critic learning rate
     hidden_sizes: [256, 256]    # Critic hidden layer widths
     activation: "ReLU"
+    layer_norm: true            # LayerNorm critics (new runs only)
+    scale_inputs: true          # Speed and LIDAR / 100 for the critics (new runs only)
   entropy:
     lr: 0.0003                  # Entropy coefficient learning rate
 

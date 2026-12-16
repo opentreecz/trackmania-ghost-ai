@@ -1,5 +1,7 @@
 """Additions to TMRL's training run.
 
+- The SAC update learns n-step returns and adds Q-filtered imitation of human
+  and elite laps to the actor's loss (``GhostSacAgent``).
 - A new run starts from a pretrained actor and gets your recorded laps.
 - The run is saved every few minutes and when you press Ctrl+C.
 - Workers receive the trainer's current weights as soon as training starts.
@@ -87,18 +89,23 @@ def save_run(run_instance) -> None:
 
 
 class GhostSacAgent(SpinupSacAgent):
-    """SAC agent whose actor can sit out its first training steps.
+    """TMRL's SAC with n-step returns, built-in imitation and an actor warm-up.
 
-    A pretrained actor starts with brand-new critics.  Until they have had
-    ``actor_frozen_steps`` updates, the actor's learning rate is held at zero,
-    so their early, random estimates cannot spoil it.
+    - Batches from ``AssistedReplay`` carry each row's bootstrap discount
+      (``gamma`` per step used), so the critics learn n-step returns.
+    - The leading expert rows (human and elite laps) add a Q-filtered
+      imitation term to the actor's loss, scaled to the size of the values.
+    - A pretrained actor starts with brand-new critics.  Until they have had
+      ``actor_frozen_steps`` updates, only the critics learn, so their early,
+      random estimates cannot spoil it.
     """
 
     imitation_weight = 0.0
     imitation_q_filter = False
+    actor_frozen_steps = 0
 
-    def imitate(self, obs, actions, optimizer, weight=1.0, q_filter=False):
-        """One supervised step towards ``actions``; returns ``(loss, accepted share)``.
+    def imitation_loss(self, obs, actions, q_filter=False):
+        """Supervised loss towards ``actions`` as ``(loss or None, accepted share)``.
 
         ``q_filter``: only imitate rows where both critics rate the example's
         action above the actor's own, so examples stop pulling once the actor
@@ -110,53 +117,113 @@ class GhostSacAgent(SpinupSacAgent):
         pedals = torch.where(actions[:, :2] > 0, actions[:, :2], -0.5)
         target = torch.cat((pedals, actions[:, 2:]), dim=1)
         errors = ((predicted - target) ** 2).mean(dim=1)
-        if q_filter:
-            with torch.no_grad():
-                q_example = torch.min(self.model.q1(obs, actions), self.model.q2(obs, actions))
-                q_actor = torch.min(self.model.q1(obs, predicted), self.model.q2(obs, predicted))
-                keep = (q_example > q_actor).float()
-            accepted = keep.mean().item()
-            if not accepted:
-                return 0.0, 0.0
-            loss = (errors * keep).sum() / keep.sum()
-        else:
-            accepted = 1.0
-            loss = errors.mean()
+        if not q_filter:
+            return errors.mean(), 1.0
+        with torch.no_grad():
+            q_example = torch.min(self.model.q1(obs, actions), self.model.q2(obs, actions))
+            q_actor = torch.min(self.model.q1(obs, predicted), self.model.q2(obs, predicted))
+            keep = (q_example > q_actor).float()
+        accepted = keep.mean().item()
+        if not accepted:
+            return None, 0.0
+        return (errors * keep).sum() / keep.sum(), accepted
+
+    def imitate(self, obs, actions, optimizer, weight=1.0, q_filter=False):
+        """One supervised step towards ``actions``; returns ``(loss, accepted share)``."""
+        loss, accepted = self.imitation_loss(obs, actions, q_filter)
+        if loss is None:
+            return 0.0, 0.0
         optimizer.zero_grad()
         (weight * loss).backward()
         optimizer.step()
         return loss.detach().item(), accepted
 
+    def _unpack(self, batch):
+        """``(o, a, r, o2, terminated, discount, expert rows)`` of any batch layout."""
+        if len(batch) == 6:  # TMRL's own memories
+            o, a, r, o2, d, _ = batch
+            return o, a, r, o2, d, self.gamma, 0
+        if len(batch) == 7:  # older AssistedReplay: one-step rows and expert count
+            o, a, r, o2, d, _, expert = batch
+            return o, a, r, o2, d, self.gamma, expert
+        o, a, r, o2, d, _, discount, expert = batch
+        return o, a, r, o2, d, discount, expert
+
+    def _alpha(self):
+        if self.learn_entropy_coef:
+            return torch.exp(self.log_alpha.detach())
+        return self.alpha_t
+
     def train(self, batch):
-        if len(batch) == 6:
-            return self._sac_step(batch)
-        *samples, count = batch
-        frozen = getattr(self, "actor_frozen_steps", 0)
-        stats = self._sac_step(samples)
-        if not frozen and self.imitation_weight:
-            obs = tuple(x[:count] for x in samples[0])
-            stats["loss_imitation"], stats["imitation_accepted"] = self.imitate(
-                obs, samples[1][:count], self.pi_optimizer, self.imitation_weight,
-                q_filter=self.imitation_q_filter,
-            )
+        o, a, r, o2, d, discount, expert = self._unpack(batch)
+        alpha = self._alpha()
+        stats = {}
+
+        # Critics: (n-step) Bellman backup with the target critics.
+        with torch.no_grad():
+            a2, logp_a2 = self.model.actor(o2)
+            q_target = torch.min(self.model_target.q1(o2, a2), self.model_target.q2(o2, a2))
+            backup = r + discount * (1 - d) * (q_target - alpha * logp_a2)
+        q1 = self.model.q1(o, a)
+        q2 = self.model.q2(o, a)
+        loss_q = (((q1 - backup) ** 2).mean() + ((q2 - backup) ** 2).mean()) / 2
+        self.q_optimizer.zero_grad()
+        loss_q.backward()
+        self.q_optimizer.step()
+        stats["loss_critic"] = loss_q.detach().item()
+        stats["q_mean"] = q1.detach().mean().item()
+        stats["backup_mean"] = backup.mean().item()
+
+        frozen = self.actor_frozen_steps
+        if frozen > 0:
+            self.actor_frozen_steps = frozen - 1
+            if frozen == 1:
+                logger.info("Actor warm-up finished: the actor starts learning now.")
+        else:
+            stats.update(self._actor_step(o, a, alpha, expert))
+
+        with torch.no_grad():
+            for p, p_target in zip(self.model.parameters(), self.model_target.parameters()):
+                p_target.data.mul_(self.polyak)
+                p_target.data.add_((1 - self.polyak) * p.data)
+        stats["alpha"] = float(alpha)
         return stats
 
-    def _sac_step(self, batch):
-        frozen = getattr(self, "actor_frozen_steps", 0)
-        if frozen <= 0:
-            return super().train(batch)
-        self.actor_frozen_steps = frozen - 1
-        if frozen == 1:
-            logger.info("Actor warm-up finished: the actor starts learning now.")
-        groups = self.pi_optimizer.param_groups
-        learning_rates = [group["lr"] for group in groups]
-        for group in groups:
-            group["lr"] = 0.0
+    def _actor_step(self, o, a, alpha, expert):
+        stats = {}
+        self.model.q1.requires_grad_(False)
+        self.model.q2.requires_grad_(False)
         try:
-            return super().train(batch)
+            pi, logp_pi = self.model.actor(o)
+            q_pi = torch.min(self.model.q1(o, pi), self.model.q2(o, pi))
+            loss_pi = (alpha * logp_pi - q_pi).mean()
+            stats["loss_actor"] = loss_pi.detach().item()
+            stats["entropy"] = -logp_pi.detach().mean().item()
+            if expert and self.imitation_weight:
+                examples = tuple(x[:expert] for x in o)
+                imitation, accepted = self.imitation_loss(examples, a[:expert],
+                                                          self.imitation_q_filter)
+                stats["imitation_accepted"] = accepted
+                stats["loss_imitation"] = 0.0
+                if imitation is not None:
+                    stats["loss_imitation"] = imitation.detach().item()
+                    # Scaled like TD3+BC, so the weight means the same whatever
+                    # size the values have grown to.
+                    scale = q_pi.detach().abs().mean().clamp(min=1.0)
+                    loss_pi = loss_pi + self.imitation_weight * scale * imitation
+            self.pi_optimizer.zero_grad()
+            loss_pi.backward()
+            self.pi_optimizer.step()
         finally:
-            for group, lr in zip(groups, learning_rates):
-                group["lr"] = lr
+            self.model.q1.requires_grad_(True)
+            self.model.q2.requires_grad_(True)
+
+        if self.learn_entropy_coef:
+            loss_alpha = -(self.log_alpha * (logp_pi.detach() + self.target_entropy)).mean()
+            self.alpha_optimizer.zero_grad()
+            loss_alpha.backward()
+            self.alpha_optimizer.step()
+        return stats
 
 
 class GhostTrainingOffline(TorchTrainingOffline):
@@ -191,8 +258,14 @@ class GhostTrainingOffline(TorchTrainingOffline):
 
 def settings_fingerprint(cfg: Config) -> str:
     """Identify the settings a run keeps for life (they are pickled into it)."""
+    algorithm = asdict(cfg.algorithm)
+    algorithm.pop("n_step")  # follows the config file (configure_run)
+    for network in ("actor", "critic", "entropy"):
+        for option in ("layer_norm", "scale_inputs"):
+            if not algorithm[network][option]:
+                del algorithm[network][option]  # as before the option existed
     settings = {
-        "algorithm": asdict(cfg.algorithm),
+        "algorithm": algorithm,
         "memory": asdict(cfg.memory),
         "training": asdict(cfg.training),
     }
@@ -245,10 +318,13 @@ def configure_run(run_instance, cfg: Config) -> None:
     agent.imitation_weight = cfg.demos.imitation_weight
     agent.imitation_q_filter = cfg.demos.q_filter
     memory.shaping = Shaping.from_config(cfg.reward)
+    memory.n_step = cfg.algorithm.n_step
+    memory.gamma = agent.gamma  # the run's own discount, also when resumed
     add_demos_to_memory(run_instance, cfg)
     configure_elite(memory, cfg)
     if memory.shaping.active:
         logger.info("Reward shaping: %s", memory.shaping)
+    logger.info("Critics learn %d-step returns (gamma %.4f).", memory.n_step, memory.gamma)
 
 
 def pretrain_on_examples(run_instance, cfg: Config) -> None:
@@ -263,9 +339,10 @@ def pretrain_on_examples(run_instance, cfg: Config) -> None:
         human_rows = min(memory.batch_size - 1, max(1, round(memory.batch_size * share)))
     else:
         human_rows = memory.batch_size if human else 0
-    logger.info("Imitating your driving and the elite laps for %d updates.",
-                cfg.demos.pretrain_steps)
-    optimizer = torch.optim.Adam(agent.model.actor.parameters(), lr=agent.lr_actor)
+    lr = cfg.demos.pretrain_lr or agent.lr_actor
+    logger.info("Imitating your driving and the elite laps for %d updates (lr %.1e).",
+                cfg.demos.pretrain_steps, lr)
+    optimizer = torch.optim.Adam(agent.model.actor.parameters(), lr=lr)
     for _ in range(cfg.demos.pretrain_steps):
         samples = memory.expert_samples(human_rows, memory.batch_size - human_rows)
         batch = memory.collate(samples, memory.device)

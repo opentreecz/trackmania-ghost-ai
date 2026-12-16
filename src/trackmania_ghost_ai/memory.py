@@ -1,7 +1,9 @@
 """Replay memory for off-policy training.
 
-Wraps TMRL's TrackMania LIDAR memories with project
-defaults and optional extensions (e.g. Prioritized Experience Replay).
+Wraps TMRL's TrackMania LIDAR memories: human, elite and AI transitions are
+mixed in every batch, shaped when sampled and folded into n-step returns.
+Batches are gathered from array copies of TMRL's lists (see ``steps.py``);
+TMRL's per-transition ``self[item]`` stays available and gives the same rows.
 """
 
 from __future__ import annotations
@@ -11,9 +13,12 @@ import random
 from functools import partial as _partial
 from typing import Any
 
+import numpy as np
+import torch
 from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
 
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
+from trackmania_ghost_ai.steps import ReplayColumns, StepArrays, concat_rows
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +29,13 @@ class AssistedReplay:
     Online replay stays circular; human and elite examples live outside its
     eviction policy. Older checkpoints lack the newer attributes, hence the
     class-level defaults.
+
+    Every sampled row is an ``n_step`` return: the shaped rewards of up to
+    ``n_step`` consecutive steps, discounted by ``gamma``, ending early at the
+    end of an episode. A batch is ``(obs, action, return, last_obs,
+    terminated, truncated, discount, expert)``: ``discount`` is ``gamma`` to
+    the power of the steps used (for bootstrapping from ``last_obs``) and the
+    leading ``expert`` rows are human or elite examples.
     """
 
     batch_size: int  # set by the TMRL memory this is mixed into
@@ -32,6 +44,8 @@ class AssistedReplay:
     elite_pool: Any = None
     episode_collector: Any = None
     shaping: Any = None
+    n_step = 1
+    gamma = 0.99
 
     def human_samples(self, count):
         return [self.human_pool[random.randrange(len(self.human_pool))] for _ in range(count)]
@@ -50,15 +64,81 @@ class AssistedReplay:
         return batch
 
     def sample(self):
-        human, elite = self.human_count, self.elite_count()
-        batch = self.expert_samples(human, elite)
-        expert = len(batch)
-        batch.extend(self[random.randrange(len(self))] for _ in range(self.batch_size - expert))
-        if self.shaping is not None and self.shaping.active:
-            batch = [self.shaping.apply(transition) for transition in batch]
-        collated = self.collate(batch, self.device)
-        # The actor's supervised loss uses only the leading expert rows.
-        return (*collated, expert) if expert else collated
+        n = max(1, int(self.n_step))
+        shaping = self.shaping if self.shaping is not None and self.shaping.active else None
+        parts = []
+        pools = ((getattr(self, "human_pool", None), self.human_count),
+                 (self.elite_pool, self.elite_count()))
+        for pool, count in pools:
+            if pool and count:
+                parts.append(pool.sample_rows(count, n, self.gamma, shaping))
+        expert = sum(len(part[1]) for part in parts)
+        parts.append(self.online_rows(self.batch_size - expert, n, shaping))
+        batch = concat_rows(parts)
+        return (*_to_torch(batch, self.device), expert)
+
+    def online_rows(self, count, n, shaping=None):
+        """``count`` random replay transitions as n-step rows.
+
+        Matches TMRL's ``get_transition``: an index whose previous observation
+        ends an episode moves to a random neighbour (such a row keeps one
+        step), and histories are padded from the episode's first observation.
+        """
+        return self.online_rows_at(np.random.randint(len(self), size=count), n, shaping)
+
+    def online_rows_at(self, items, n, shaping=None):
+        """``online_rows`` for the replay indices ``items`` (as TMRL's ``self[item]``)."""
+        steps = self.step_arrays()
+        m, size = self.min_samples, len(self)
+        ends = self._columns.view("ends")
+        crossing = ends[items + m - 1]
+        move = np.where(np.random.random_sample(len(items)) < 0.5, 1, -1)
+        move = np.where(items == 0, 1, np.where(items == size - 1, -1, move))
+        items = np.where(crossing, items + move, items)
+        first = items + m
+        return steps.n_step_rows(first, n, self.gamma, shaping, last_step=size - 1 + m,
+                                 single=ends[first - 1])
+
+    def step_arrays(self) -> StepArrays:
+        """The online replay as ``StepArrays``, updated with what TMRL appended or dropped."""
+        ids = self.data[0]
+        key = (ids[0], ids[-1], len(ids))
+        if getattr(self, "_steps", None) is not None and self._steps_key == key:
+            return self._steps
+        columns = getattr(self, "_columns", None)
+        if columns is not None and columns.first_id <= ids[0] <= columns.last_id + 1 <= ids[-1] + 1:
+            columns.drop_front(ids[0] - columns.first_id)
+            new_from = columns.last_id + 1 - ids[0]
+        else:
+            columns = self._columns = ReplayColumns()
+            columns.first_id = ids[0]
+            new_from = 0
+        fresh = {}
+        for name, column in self.columns.items():
+            values = self.data[column][new_from:]
+            if name in ("actions", "speed", "progress", "lidar"):
+                fresh[name] = np.asarray(values, dtype=np.float32).reshape(len(values), -1)
+            elif name == "rewards":
+                fresh[name] = np.asarray(values, dtype=np.float32)
+            else:
+                fresh[name] = np.asarray(values, dtype=bool)
+        columns.extend(fresh, fresh.pop("ends"))
+        features = ["speed", "progress"] if "progress" in self.columns else ["speed"]
+        self._steps = StepArrays(
+            features=np.concatenate([columns.view(name) for name in features], axis=1),
+            lidar=columns.view("lidar"), actions=columns.view("actions"),
+            rewards=columns.view("rewards"), terminated=columns.view("terminated"),
+            truncated=columns.view("truncated"), floor=columns.floor(),
+            frames=self.imgs_obs, history=self.act_buf_len,
+        )
+        self._steps_key = key
+        return self._steps
+
+    def __getstate__(self):
+        state = self.__dict__.copy()  # the arrays are rebuilt from TMRL's lists
+        for name in ("_steps", "_steps_key", "_columns"):
+            state.pop(name, None)
+        return state
 
     def append_buffer(self, buffer):
         super().append_buffer(buffer)
@@ -67,12 +147,25 @@ class AssistedReplay:
             self.episode_collector.add(buffer.memory, pool)
 
 
+def _to_torch(batch, device):
+    def convert(x):
+        return torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)).to(device)
+
+    return tuple(tuple(convert(x) for x in field) if isinstance(field, tuple) else convert(field)
+                 for field in batch)
+
+
+# Where TMRL's memories keep each kind of value (see their append_buffer).
+_LIDAR_COLUMNS = {"actions": 1, "speed": 2, "lidar": 3, "ends": 4, "rewards": 5,
+                  "terminated": 7, "truncated": 8}
+
+
 class AssistedLidar(AssistedReplay, MemoryTMLidar):
-    pass
+    columns = _LIDAR_COLUMNS
 
 
 class AssistedProgress(AssistedReplay, MemoryTMLidarProgress):
-    pass
+    columns = {**_LIDAR_COLUMNS, "progress": 7, "terminated": 8, "truncated": 9}
 
 
 def upgrade_memory(memory):

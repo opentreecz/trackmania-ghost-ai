@@ -12,6 +12,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from trackmania_ghost_ai.config import TMRL_DATA_DIR, Config, tmrl_interface_name
+from trackmania_ghost_ai.steps import LIDAR_BEAMS, StepArrays
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,9 @@ def check_lap(lap, cfg):
 class HumanReplay:
     """Compact, checkpointed laps. AI context is retained but never sampled as expert."""
 
+    _steps: StepArrays | None = None  # all laps joined for sampling; rebuilt after changes
+    _rows = None  # each example's step in ``_steps``
+
     def __init__(self, cfg):
         self.settings = recording_settings(cfg)
         self.frames = cfg.environment.img_hist_len
@@ -149,13 +153,52 @@ class HumanReplay:
     def add(self, name, lap):
         self.laps[name] = lap
         self.indices.extend((name, int(i)) for i in np.flatnonzero(lap[3]) if i > 0)
+        self._steps = None
 
     def remove(self, name):
         del self.laps[name]
         self.indices = [index for index in self.indices if index[0] != name]
+        self._steps = None
+
+    def __getstate__(self):
+        state = self.__dict__.copy()  # the joined arrays are rebuilt, not saved
+        state.pop("_steps", None)
+        state.pop("_rows", None)
+        return state
+
+    def step_arrays(self) -> tuple[StepArrays, np.ndarray]:
+        """All laps as one ``StepArrays``, and the step of every example in it."""
+        if self._steps is None:
+            names = list(self.laps)
+            lengths = [len(self.laps[name][0]) for name in names]
+            offsets = dict(zip(names, np.cumsum([0, *lengths[:-1]]).tolist()))
+            actions, obs, rewards, _, _ = zip(*(self.laps[name] for name in names))
+            obs = np.concatenate(obs)
+            last = np.zeros(sum(lengths), dtype=bool)
+            last[np.cumsum(lengths) - 1] = True
+            finished = np.repeat([bool(self.laps[name][4]) for name in names], lengths)
+            self._steps = StepArrays(
+                features=obs[:, :-LIDAR_BEAMS], lidar=obs[:, -LIDAR_BEAMS:],
+                actions=np.concatenate(actions), rewards=np.concatenate(rewards),
+                terminated=last & finished, truncated=last & ~finished,
+                floor=np.repeat(list(offsets.values()), lengths),
+                frames=self.frames, history=self.history,
+            )
+            self._rows = np.array([offsets[name] + i for name, i in self.indices], dtype=np.int64)
+        return self._steps, self._rows
+
+    def sample_rows(self, count, n, gamma, shaping=None):
+        """``count`` random examples as n-step rows (see ``StepArrays.n_step_rows``)."""
+        steps, rows = self.step_arrays()
+        first = rows[np.random.randint(len(rows), size=count)]
+        return steps.n_step_rows(first, n, gamma, shaping)
 
     def __getitem__(self, index):
         name, i = self.indices[index]
+        return self.transition(name, i)
+
+    def transition(self, name, i):
+        """The lap's step ``i`` (1-based: step 0 is the reset observation)."""
         actions, obs, rewards, _, terminal = self.laps[name]
 
         def state(t):

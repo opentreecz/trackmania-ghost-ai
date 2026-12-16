@@ -90,7 +90,9 @@ demos:
   use_in_training: true
   human_fraction: 0.5
   pretrain_steps: 200
+  pretrain_lr: 0.0001
   imitation_weight: 0.1
+  q_filter: true
 ```
 
 New runs with demos start with 200 imitation updates. The default pretrained

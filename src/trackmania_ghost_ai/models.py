@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 
 LOG_STD_MAX = 2
 LOG_STD_MIN = -20
+# Critic input scaling: speed (km/h, up to 1000) and LIDAR distances (pixels,
+# a few hundred) are brought to the order of the actions (-1 to 1).
+SPEED_SCALE = 0.01
+LIDAR_SCALE = 0.01
+LIDAR_BEAMS = 19
 
 
 # ---------------------------------------------------------------------------
@@ -40,12 +45,20 @@ def _build_mlp(
     sizes: Sequence[int],
     activation: type[nn.Module] = nn.ReLU,
     output_activation: type[nn.Module] = nn.Identity,
+    layer_norm: bool = False,
 ) -> nn.Sequential:
-    """Build a simple feedforward MLP."""
+    """Build a simple feedforward MLP.
+
+    ``layer_norm``: normalise every hidden layer before its activation.
+    """
     layers: list[nn.Module] = []
     for i in range(len(sizes) - 1):
-        act = activation if i < len(sizes) - 2 else output_activation
-        layers += [nn.Linear(sizes[i], sizes[i + 1]), act()]
+        hidden = i < len(sizes) - 2
+        act = activation if hidden else output_activation
+        layers.append(nn.Linear(sizes[i], sizes[i + 1]))
+        if layer_norm and hidden:
+            layers.append(nn.LayerNorm(sizes[i + 1]))
+        layers.append(act())
     return nn.Sequential(*layers)
 
 
@@ -153,8 +166,33 @@ class SquashedGaussianMLPActor(TorchActorModule):
 # ---------------------------------------------------------------------------
 
 
+def _input_scale(observation_space) -> torch.Tensor:
+    """Per-input factors: speed (first part) and LIDAR history scaled, the rest kept."""
+    spaces = getattr(observation_space, "spaces", (observation_space,))
+    factors = []
+    for i, space in enumerate(spaces):
+        size = prod(space.shape)
+        if i == 0:
+            factor = SPEED_SCALE
+        elif size > 3 and size % LIDAR_BEAMS == 0:
+            factor = LIDAR_SCALE
+        else:
+            factor = 1.0  # progress (0-1) and previous actions (-1-1)
+        factors.append(torch.full((size,), factor))
+    return torch.cat(factors)
+
+
 class MLPQFunction(nn.Module):
-    """MLP Q-value function Q(s, a) -> scalar."""
+    """MLP Q-value function Q(s, a) -> scalar.
+
+    ``layer_norm`` keeps the growing value targets from destabilising the
+    critic, which matters most when online data is mixed with recorded laps.
+    ``scale_inputs`` brings speed and LIDAR pixels to the size of the
+    actions; raw, they are about 100 times larger, so at first the action
+    barely changes Q and the actor gets almost no direction from it.
+    """
+
+    scale_inputs = False  # older pickled critics see raw inputs
 
     def __init__(
         self,
@@ -162,16 +200,26 @@ class MLPQFunction(nn.Module):
         action_space,
         hidden_sizes: Sequence[int] = (256, 256),
         activation: type[nn.Module] = nn.ReLU,
+        layer_norm: bool = False,
+        scale_inputs: bool = False,
     ):
         super().__init__()
         dim_obs = _obs_dim(observation_space)
         dim_act = action_space.shape[0]
-        self.q = _build_mlp([dim_obs + dim_act, *hidden_sizes, 1], activation=activation)
+        self.q = _build_mlp([dim_obs + dim_act, *hidden_sizes, 1], activation=activation,
+                            layer_norm=layer_norm)
+        if scale_inputs:
+            self.scale_inputs = True
+            # Not a parameter and not saved with the weights: derived from the space.
+            self.register_buffer("obs_scale", _input_scale(observation_space), persistent=False)
 
     def forward(
         self, obs: tuple[torch.Tensor, ...], act: torch.Tensor
     ) -> torch.Tensor:
-        x = torch.cat([_flatten_obs(obs), act], dim=-1)
+        flat = _flatten_obs(obs)
+        if self.scale_inputs:
+            flat = flat * self.obs_scale
+        x = torch.cat([flat, act], dim=-1)
         return self.q(x).squeeze(-1)
 
 
@@ -183,7 +231,9 @@ class MLPQFunction(nn.Module):
 class MLPActorCritic(nn.Module):
     """Actor-Critic module bundling the policy with twin Q-functions.
 
-    This is the ``model_cls`` passed to ``SpinupSacAgent``.
+    This is the ``model_cls`` passed to ``SpinupSacAgent``.  The critics use
+    ``critic_hidden_sizes`` / ``critic_activation`` when given, else the
+    actor's.
     """
 
     def __init__(
@@ -192,10 +242,22 @@ class MLPActorCritic(nn.Module):
         action_space,
         hidden_sizes: Sequence[int] = (256, 256),
         activation: type[nn.Module] = nn.ReLU,
+        critic_hidden_sizes: Sequence[int] | None = None,
+        critic_activation: type[nn.Module] | None = None,
+        critic_layer_norm: bool = False,
+        critic_scale_inputs: bool = False,
     ):
         super().__init__()
         self.actor = SquashedGaussianMLPActor(
             observation_space, action_space, hidden_sizes, activation
         )
-        self.q1 = MLPQFunction(observation_space, action_space, hidden_sizes, activation)
-        self.q2 = MLPQFunction(observation_space, action_space, hidden_sizes, activation)
+        critic = (
+            observation_space,
+            action_space,
+            critic_hidden_sizes or hidden_sizes,
+            critic_activation or activation,
+            critic_layer_norm,
+            critic_scale_inputs,
+        )
+        self.q1 = MLPQFunction(*critic)
+        self.q2 = MLPQFunction(*critic)

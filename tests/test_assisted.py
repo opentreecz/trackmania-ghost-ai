@@ -58,7 +58,7 @@ def test_assisted_resume(tmp_path, monkeypatch, mode):
         torch.testing.assert_close(a, b)
     cfg.demos.use_in_training = False
     demos.add_demos_to_memory(restored, cfg)
-    assert len(restored.memory.sample()) == 6
+    assert restored.memory.sample()[-1] == 0  # no examples: AI replay only
 
 
 def test_takeover_releases_virtual_controls():

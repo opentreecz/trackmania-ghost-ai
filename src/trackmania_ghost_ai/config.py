@@ -107,11 +107,16 @@ class RewardConfig:
     wall_distance: float = 40.0  # LIDAR pixels; closer than this costs reward
     wall_penalty: float = 0.1  # per step when touching, 0 at wall_distance
     steer_change_penalty: float = 0.01  # per unit of steering change per step
+    # An episode that ends without reaching the finish (TMRL's "no progress"
+    # stop, or a crash with crash_ends_episode) costs this once. Without it,
+    # stopping at a wall ends the penalties and can look better than driving on.
+    failure_penalty: float = 5.0
     crash_ends_episode: bool = False  # strict: a crash after the launch is terminal
 
     def __post_init__(self):
         values = (self.backward_penalty, self.crash_speed_drop, self.crash_penalty,
-                  self.wall_distance, self.wall_penalty, self.steer_change_penalty)
+                  self.wall_distance, self.wall_penalty, self.steer_change_penalty,
+                  self.failure_penalty)
         if any(value < 0 for value in values):
             raise ValueError("reward penalties and thresholds must be nonnegative")
 
@@ -121,6 +126,11 @@ class NetworkConfig:
     lr: float = 0.0003
     hidden_sizes: list[int] = field(default_factory=lambda: [256, 256])
     activation: str = "ReLU"
+    # LayerNorm after every hidden layer. Used by the critics only (the actor
+    # must keep the pretrained driver's layout).
+    layer_norm: bool = False
+    # Scale speed and LIDAR to the size of the actions. Critics only.
+    scale_inputs: bool = False
 
 
 # Algorithm, memory and training defaults are TMRL's values tuned for the LIDAR
@@ -139,13 +149,21 @@ class AlgorithmConfig:
     # After loading a pretrained actor, it stays fixed for this many training
     # steps so the new critics can learn its value before they steer it.
     actor_warmup_steps: int = 5000
+    # Critics learn from the discounted reward of the next n steps (n-step
+    # returns), so crash and wall costs reach the actions that caused them
+    # sooner. Follows the config file, also for resumed runs. 1 = plain SAC.
+    n_step: int = 3
     actor: NetworkConfig = field(default_factory=lambda: NetworkConfig(lr=0.00001))
     critic: NetworkConfig = field(
-        default_factory=lambda: NetworkConfig(lr=0.00005)
+        default_factory=lambda: NetworkConfig(lr=0.00005, layer_norm=True, scale_inputs=True)
     )
     entropy: NetworkConfig = field(
         default_factory=lambda: NetworkConfig(lr=0.0003)
     )
+
+    def __post_init__(self):
+        if self.n_step < 1:
+            raise ValueError("algorithm.n_step must be at least 1")
 
 
 @dataclass
@@ -188,6 +206,9 @@ class DemosConfig:
     use_in_training: bool = True
     human_fraction: float = 0.5
     pretrain_steps: int = 200
+    # Learning rate of that one-time imitation (None = the actor's SAC rate,
+    # which is too small to change a pretrained actor in a few hundred steps).
+    pretrain_lr: float | None = 0.0001
     imitation_weight: float = 0.1
     # Imitate only where the critics rate the example's action above the
     # actor's own, so the AI can become better than its examples.
@@ -198,6 +219,8 @@ class DemosConfig:
             raise ValueError("demos.human_fraction must be in [0, 1)")
         if self.pretrain_steps < 0 or self.imitation_weight < 0:
             raise ValueError("Demo pretraining steps and imitation weight must be nonnegative")
+        if self.pretrain_lr is not None and self.pretrain_lr <= 0:
+            raise ValueError("demos.pretrain_lr must be positive (or null)")
 
 
 @dataclass

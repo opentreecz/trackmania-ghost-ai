@@ -58,11 +58,12 @@ trackmania-ghost-ai/
 │       ├── config.py          # YAML config loader + dataclasses
 │       ├── environment.py     # Environment wrapper, launch assist, crash detection
 │       ├── elite.py           # The AI's fastest finished laps (kept and replayed)
-│       ├── memory.py          # Replay buffer: human/elite/AI mix, shaping at sampling
+│       ├── memory.py          # Replay buffer: human/elite/AI mix, n-step rows, shaping
 │       ├── models.py          # MLP Actor, Critic, ActorCritic
 │       ├── pipeline.py        # Orchestrator (Server/Worker/Trainer)
 │       ├── progress.py        # Episode log and best-lap driver
-│       └── shaping.py         # Crash, wall and zig-zag penalties
+│       ├── shaping.py         # Crash, wall, zig-zag and failure penalties
+│       └── steps.py           # Replay steps as arrays: whole n-step batches at once
 ├── tests/
 │   ├── __init__.py
 │   ├── test_config.py
@@ -186,6 +187,15 @@ tm-train --config configs/training.yaml
   in `TmrlData/elite`, replayed in every batch and imitated only where the
   critics rate them better than the AI's own action. Faster laps replace
   slower ones, so lap times keep falling.
+- **Faster credit assignment:** critics learn 3-step returns
+  (`algorithm.n_step`), so a crash's cost reaches the steering that caused it
+  sooner. Stopping at a wall costs `reward.failure_penalty`.
+- **Stable critics:** LayerNorm critics (`algorithm.critic.layer_norm`) on
+  scaled speed and LIDAR inputs (`scale_inputs`), with their own size
+  settings; imitation is part of one SAC actor step.
+- **More updates per driven step:** batches are gathered from NumPy arrays
+  (about 18x faster than TMRL's per-transition sampling), so the trainer
+  reaches the configured `max_training_steps_per_env_step`.
 - **Saved results:** `TmrlData/weights/<run>_best.tmod` drives the fastest lap
   so far (`<run>_best.json` has its time); every episode is logged in
   `TmrlData/stats/<run>_episodes.csv`.
@@ -207,12 +217,12 @@ All hyperparameters live in `configs/training.yaml`. Key sections:
 |---------------|---------------------------------------------|
 | `run`         | Run name, seed, device, W&B logging         |
 | `environment` | LIDAR interface, window size, rtgym timing  |
-| `algorithm`   | SAC hyperparameters (gamma, polyak, alpha)   |
+| `algorithm`   | SAC hyperparameters (gamma, polyak, alpha, n-step, critics) |
 | `memory`      | Replay buffer capacity and batch size        |
 | `training`    | Epochs, rounds, gradient steps               |
 | `networking`  | Server IP/port for distributed training      |
 | `checkpoint`  | Timed checkpoint interval in minutes         |
-| `reward`      | Backward, crash, wall and zig-zag penalties   |
+| `reward`      | Backward, crash, wall, zig-zag and failure penalties |
 | `demos`       | Recording directory, human fraction and imitation settings |
 | `elite`       | How many of the AI's fastest laps to keep and replay |
 

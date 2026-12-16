@@ -56,6 +56,10 @@ def make_training_agent_cls(cfg: Config):
         MLPActorCritic,
         hidden_sizes=tuple(alg.actor.hidden_sizes),
         activation=activation,
+        critic_hidden_sizes=tuple(alg.critic.hidden_sizes),
+        critic_activation=_resolve_activation(alg.critic.activation),
+        critic_layer_norm=alg.critic.layer_norm,
+        critic_scale_inputs=alg.critic.scale_inputs,
     )
 
     training_agent_cls = _partial(
@@ -73,7 +77,7 @@ def make_training_agent_cls(cfg: Config):
 
     logger.info(
         "Agent: algorithm=%s, gamma=%.4f, polyak=%.4f, alpha=%.3g (%s), "
-        "lr_actor=%.1e, lr_critic=%.1e, hidden=%s",
+        "lr_actor=%.1e, lr_critic=%.1e, actor=%s, critics=%s%s, n_step=%d",
         alg.name,
         alg.gamma,
         alg.polyak,
@@ -82,5 +86,9 @@ def make_training_agent_cls(cfg: Config):
         alg.actor.lr,
         alg.critic.lr,
         alg.actor.hidden_sizes,
+        alg.critic.hidden_sizes,
+        (" + LayerNorm" if alg.critic.layer_norm else "")
+        + (" + scaled inputs" if alg.critic.scale_inputs else ""),
+        alg.n_step,
     )
     return training_agent_cls

@@ -218,7 +218,7 @@ def test_training_replays_and_resumes_elite_laps(tmp_path, monkeypatch, mode):
     run = pipeline.build_training_cls(cfg)()
     assert run.memory.elite_pool is not None and not run.memory.elite_pool
     run.memory.append(_episode(40, finished=False, steer=-0.4, mode=mode))
-    assert len(run.memory.sample()) == 6  # no examples yet: plain SAC batch
+    assert run.memory.sample()[-1] == 0  # no examples yet: AI replay only
 
     run.memory.append(_episode(30, steer=0.6, mode=mode))
     assert len(run.memory.elite_pool) == 30
@@ -245,7 +245,7 @@ def test_disabled_elite_keeps_plain_batches(tmp_path, monkeypatch):
     training.configure_session(cfg, str(tmp_path / "run.tcpt"))
     run = pipeline.build_training_cls(cfg)()
     run.memory.append(_episode(30))
-    assert len(run.memory.sample()) == 6
+    assert run.memory.sample()[-1] == 0
     assert not list(tmp_path.glob("elite/*.npz"))
 
 
@@ -255,6 +255,7 @@ def test_shaping_is_applied_to_sampled_batches(tmp_path, monkeypatch):
     cfg.reward.crash_penalty = 0.0
     cfg.reward.wall_penalty = 0.0
     cfg.reward.steer_change_penalty = 1.0
+    cfg.algorithm.n_step = 1
     training.configure_session(cfg, str(tmp_path / "run.tcpt"))
     run = pipeline.build_training_cls(cfg)()
     buffer = Buffer()

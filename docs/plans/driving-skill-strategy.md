@@ -31,6 +31,13 @@ actions. Action: `[gas, brake, steer]`.
    weight even where the AI already found a better action, which limits speed.
 5. **Progress is not saved as a result.** Only "latest" weights exist; there is
    no "best lap" driver, lap time or per-episode history to compare runs.
+6. **Slow credit assignment.** One-step TD moves a crash's cost back one
+   step (0.05 s) per update, so the steering that caused it learns late.
+7. **Getting stuck is free.** TMRL ends a no-progress episode as terminal,
+   i.e. with value 0. With wall and backward penalties, stopping at a wall can
+   look better than driving through a hard section.
+8. **Fragile critics.** They see raw LIDAR pixels and plugin speeds, and the
+   `critic` settings in the config were ignored (critics copied the actor's).
 
 ## Strategy
 
@@ -87,6 +94,56 @@ recordings.
   (kind, finished, time, track reward, crashes) for comparison over time.
 - Checkpoints keep elite laps and their sampler state; resuming continues.
 
+### 5. Learn more from the same driving (critics and the SAC update)
+- **N-step returns** (`algorithm.n_step`, default 3): each replay row sums
+  the shaped rewards of the next n steps (discounted, cut at the episode's
+  end) and bootstraps from the n-th observation. Crash and wall costs reach
+  the causing action n times faster. The memory folds rows when it samples,
+  so this works for old checkpoints and recorded laps too and follows the
+  config file on resume; `n_step: 1` is plain SAC. Every replay step is still
+  shaped individually, and n-step rows never cross an episode boundary.
+- **Failure penalty** (`reward.failure_penalty`, default 5): a terminal step
+  that did not reach the finish (TMRL's no-progress stop, or
+  `crash_ends_episode`) costs this once. A terminal step earning at least 10
+  counts as a finish (TMRL's bonus is 100).
+- **LayerNorm critics** (`algorithm.critic.layer_norm`, new runs): as in
+  RLPD (online RL with 50/50 prior data), normalised critic layers keep value
+  estimates stable on raw inputs. The critics now use `algorithm.critic`'s
+  own sizes and activation. The actor is unchanged, so TMRL's pretrained
+  driver still loads.
+- **Scaled critic inputs** (`algorithm.critic.scale_inputs`, new runs):
+  speed (km/h) and LIDAR distances (pixels) are divided by 100 before the
+  critics see them. Raw, they are about 100 times the size of the actions, so
+  a new critic's Q barely depends on the action and the actor gets almost no
+  direction. On a toy steering task with realistic input sizes, the actor's
+  error after 3,000 updates fell from 0.54 to 0.33 (mean of 3 seeds).
+- **One actor step per update**: the Q-filtered imitation term joins the SAC
+  actor loss, scaled by the size of the values (as in TD3+BC), so
+  `imitation_weight` keeps its meaning as values grow. During the actor
+  warm-up only the critics train: no actor backward pass and no stale Adam
+  moments when it ends.
+- **Imitation pretraining that changes something**: `demos.pretrain_lr`
+  (1e-4) instead of the actor's SAC rate (1e-5), which barely moved a
+  pretrained actor in 200 steps.
+- **Batch sampling** (`steps.py`): TMRL builds every sampled transition
+  separately in Python, about 30 ms per 256-row batch. That capped the
+  trainer at roughly 25 updates per second, while the default
+  `max_training_steps_per_env_step: 4` asks for 80 at 20 Hz, so in practice
+  each driven step was learned from about once instead of four times. The
+  replay and the lap pools now keep their steps as contiguous NumPy arrays
+  and gather a whole batch, n-step returns and shaping included, with array
+  indexing: about 1.7 ms per batch at n=3, roughly 18x faster.
+  - Rows are identical to TMRL's `get_transition`, including the random move
+    away from an episode's first step and the history padding after a reset;
+    a test compares every row with TMRL's in both LIDAR modes.
+  - The online arrays follow TMRL's lists: new rows are written into
+    preallocated space and evicted ones only move a start offset (0.04 s per
+    1,000 new steps with a full million in replay). They are not saved in the
+    checkpoint; a resumed run rebuilds them once on its first batch (6-8 s for
+    a million steps).
+  - The lap pools join their laps into one array set after every lap is added
+    or evicted.
+
 ## Expected effect and how to verify
 
 | Goal | Check |
@@ -98,10 +155,12 @@ recordings.
 
 Monitoring: the trainer's statistics include `imitation_accepted`, the share
 of example rows the Q-filter still imitates. It falls as the AI overtakes its
-examples.
+examples. `q_mean` and `backup_mean` should rise slowly and stay close to each
+other; `entropy` shows how random the policy still is.
 
 Tuning: if the AI becomes timid (brakes everywhere), lower `wall_penalty`
-and `crash_penalty`. If it still scrapes walls, raise `wall_distance` a little.
+and `crash_penalty`. If it drives recklessly into dead ends, raise
+`failure_penalty`. If it still scrapes walls, raise `wall_distance` a little.
 If the crash count stays 0 although it hits walls, lower `crash_speed_drop`.
 
 ## Implementation map
@@ -111,7 +170,9 @@ If the crash count stays 0 although it hits walls, lower `crash_speed_drop`.
 | Shaping and crash detection | `src/trackmania_ghost_ai/shaping.py` |
 | Launch assist, crash info/termination | `src/trackmania_ghost_ai/environment.py` |
 | Elite lap pool and disk store | `src/trackmania_ghost_ai/elite.py` |
-| Mixed sampling and shaping in replay | `src/trackmania_ghost_ai/memory.py` |
-| Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |
+| Mixed sampling and shaping in replay, TMRL list mirror | `src/trackmania_ghost_ai/memory.py` |
+| SAC update: n-step backup, warm-up, Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |
+| N-step rows, batch gathering and shaping | `src/trackmania_ghost_ai/steps.py`, `src/trackmania_ghost_ai/demos.py` (`step_arrays`) |
+| LayerNorm critics, critic settings | `src/trackmania_ghost_ai/models.py`, `src/trackmania_ghost_ai/agent.py` |
 | Best-lap driver and episode log | `src/trackmania_ghost_ai/progress.py` |
 | Settings | `configs/training.yaml`, `src/trackmania_ghost_ai/config.py` |
