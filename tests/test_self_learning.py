@@ -13,7 +13,13 @@ import torch
 from tmrl.networking import Buffer
 
 from trackmania_ghost_ai import pipeline, training
-from trackmania_ghost_ai.config import AlgorithmConfig, Config, DemosConfig, load_config
+from trackmania_ghost_ai.config import (
+    AlgorithmConfig,
+    Config,
+    DemosConfig,
+    MemoryConfig,
+    load_config,
+)
 from trackmania_ghost_ai.models import MLPQFunction
 from trackmania_ghost_ai.shaping import Shaping
 from trackmania_ghost_ai.steps import StepArrays, floor_after_ends
@@ -219,6 +225,26 @@ def test_online_arrays_follow_appends_and_eviction(tmp_path, monkeypatch, mode):
         _assert_same(rows[1], np.stack([memory[i][1] for i in items[ok]]))
 
 
+def test_part_of_the_online_rows_are_recent(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch)
+    cfg.elite.enabled = False
+    cfg.memory.capacity = 2000
+    training.configure_session(cfg, str(tmp_path / "run.tcpt"))
+    memory = pipeline.build_training_cls(cfg)().memory
+    memory.append(_random_buffer(np.random.default_rng(2), "TM20LIDAR", (400, 300, 299)))
+    assert len(memory) > 900
+    memory.recent_fraction, memory.recent_steps = 0.5, 100
+    seen = []
+    monkeypatch.setattr(memory, "online_rows_at", lambda items, n, shaping=None: seen.append(items))
+    np.random.seed(0)
+    memory.online_rows(4000, 1)
+    newest = (seen[0] >= len(memory) - 100).mean()
+    assert 0.5 < newest < 0.6  # half on purpose, plus the uniform rows that land there
+    memory.recent_fraction = 0.0
+    memory.online_rows(4000, 1)
+    assert (seen[1] >= len(memory) - 100).mean() < 0.15
+
+
 def test_pool_rows_match_lap_transitions(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
     cfg.algorithm.n_step = 3
@@ -341,6 +367,18 @@ def test_frozen_actor_skips_its_update(tmp_path, monkeypatch):
     assert any(not torch.equal(a, b) for a, b in zip(actor, agent.model.actor.parameters()))
 
 
+def test_gradients_are_clipped(tmp_path, monkeypatch):
+    agent = _agent(tmp_path, monkeypatch).agent
+    agent.grad_clip = 1e-3
+    stats = agent.train(_batch())
+    assert stats["grad_norm_critic"] > 1e-3 and "grad_norm_actor" in stats
+    norm = torch.nn.utils.clip_grad_norm_(
+        [p for q in (agent.model.q1, agent.model.q2) for p in q.parameters()], float("inf"))
+    assert float(norm) <= 1e-3 * 1.01  # the step used the clipped gradients
+    agent.grad_clip = 0.0
+    assert "grad_norm_critic" not in agent.train(_batch())
+
+
 def test_discount_comes_from_the_batch(tmp_path, monkeypatch):
     agent = _agent(tmp_path, monkeypatch).agent
     agent.actor_frozen_steps = 10
@@ -374,17 +412,19 @@ def test_imitation_joins_the_actor_loss_and_learned_entropy(tmp_path, monkeypatc
 
 def test_live_settings_do_not_change_the_fingerprint():
     a, b = Config(), Config()
-    b.algorithm.n_step = 7
+    b.algorithm.n_step, b.algorithm.grad_clip = 7, 0.0
+    b.memory.recent_fraction, b.memory.recent_steps = 0.9, 5
     assert training.settings_fingerprint(a) == training.settings_fingerprint(b)
     b.algorithm.critic.layer_norm = not a.algorithm.critic.layer_norm
     assert training.settings_fingerprint(a) != training.settings_fingerprint(b)
     # Runs from before these options existed (both off) keep their fingerprint.
     a.algorithm.critic.layer_norm = a.algorithm.critic.scale_inputs = False
     legacy = asdict(a.algorithm)
-    del legacy["n_step"]
+    del legacy["n_step"], legacy["grad_clip"]
     for network in ("actor", "critic", "entropy"):
         del legacy[network]["layer_norm"], legacy[network]["scale_inputs"]
-    settings = {"algorithm": legacy, "memory": asdict(a.memory), "training": asdict(a.training)}
+    memory = {"capacity": a.memory.capacity, "batch_size": a.memory.batch_size}
+    settings = {"algorithm": legacy, "memory": memory, "training": asdict(a.training)}
     digest = hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
     assert training.settings_fingerprint(a) == digest
 
@@ -395,6 +435,12 @@ def test_config_defaults_and_validation():
     assert cfg.algorithm.critic.scale_inputs and not cfg.algorithm.actor.scale_inputs
     assert not cfg.algorithm.actor.layer_norm
     assert cfg.reward.failure_penalty == 5.0 and cfg.demos.pretrain_lr == 0.0001
+    assert cfg.algorithm.grad_clip == 10.0
+    assert cfg.memory.recent_fraction == 0.25 and cfg.memory.recent_steps == 100_000
+    with pytest.raises(ValueError):
+        MemoryConfig(recent_fraction=1.5)
+    with pytest.raises(ValueError):
+        AlgorithmConfig(grad_clip=-1.0)
     with pytest.raises(ValueError):
         AlgorithmConfig(n_step=0)
     with pytest.raises(ValueError):

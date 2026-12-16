@@ -98,11 +98,19 @@ class GhostSacAgent(SpinupSacAgent):
     - A pretrained actor starts with brand-new critics.  Until they have had
       ``actor_frozen_steps`` updates, only the critics learn, so their early,
       random estimates cannot spoil it.
+    - Critic and actor gradients are clipped to ``grad_clip`` (0 = off).
     """
 
     imitation_weight = 0.0
     imitation_q_filter = False
     actor_frozen_steps = 0
+    grad_clip = 0.0
+
+    def _clip(self, modules, stats, name):
+        if self.grad_clip > 0:
+            parameters = [p for module in modules for p in module.parameters()]
+            norm = torch.nn.utils.clip_grad_norm_(parameters, self.grad_clip)
+            stats[name] = float(norm)
 
     def imitation_loss(self, obs, actions, q_filter=False):
         """Supervised loss towards ``actions`` as ``(loss or None, accepted share)``.
@@ -169,6 +177,7 @@ class GhostSacAgent(SpinupSacAgent):
         loss_q = (((q1 - backup) ** 2).mean() + ((q2 - backup) ** 2).mean()) / 2
         self.q_optimizer.zero_grad()
         loss_q.backward()
+        self._clip((self.model.q1, self.model.q2), stats, "grad_norm_critic")
         self.q_optimizer.step()
         stats["loss_critic"] = loss_q.detach().item()
         stats["q_mean"] = q1.detach().mean().item()
@@ -213,6 +222,7 @@ class GhostSacAgent(SpinupSacAgent):
                     loss_pi = loss_pi + self.imitation_weight * scale * imitation
             self.pi_optimizer.zero_grad()
             loss_pi.backward()
+            self._clip((self.model.actor,), stats, "grad_norm_actor")
             self.pi_optimizer.step()
         finally:
             self.model.q1.requires_grad_(True)
@@ -259,14 +269,18 @@ class GhostTrainingOffline(TorchTrainingOffline):
 def settings_fingerprint(cfg: Config) -> str:
     """Identify the settings a run keeps for life (they are pickled into it)."""
     algorithm = asdict(cfg.algorithm)
-    algorithm.pop("n_step")  # follows the config file (configure_run)
+    algorithm.pop("n_step")  # these follow the config file (configure_run)
+    algorithm.pop("grad_clip")
+    memory = asdict(cfg.memory)
+    memory.pop("recent_fraction")
+    memory.pop("recent_steps")
     for network in ("actor", "critic", "entropy"):
         for option in ("layer_norm", "scale_inputs"):
             if not algorithm[network][option]:
                 del algorithm[network][option]  # as before the option existed
     settings = {
         "algorithm": algorithm,
-        "memory": asdict(cfg.memory),
+        "memory": memory,
         "training": asdict(cfg.training),
     }
     return hashlib.sha1(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
@@ -319,6 +333,9 @@ def configure_run(run_instance, cfg: Config) -> None:
     agent.imitation_q_filter = cfg.demos.q_filter
     memory.shaping = Shaping.from_config(cfg.reward)
     memory.n_step = cfg.algorithm.n_step
+    memory.recent_fraction = cfg.memory.recent_fraction
+    memory.recent_steps = cfg.memory.recent_steps
+    agent.grad_clip = cfg.algorithm.grad_clip
     memory.gamma = agent.gamma  # the run's own discount, also when resumed
     add_demos_to_memory(run_instance, cfg)
     configure_elite(memory, cfg)

@@ -153,6 +153,10 @@ class AlgorithmConfig:
     # returns), so crash and wall costs reach the actions that caused them
     # sooner. Follows the config file, also for resumed runs. 1 = plain SAC.
     n_step: int = 3
+    # Largest gradient norm of a critic or actor update (0 = no limit). Keeps
+    # rare large errors (a finish bonus, a crash) from throwing the networks
+    # off. Follows the config file, also for resumed runs.
+    grad_clip: float = 10.0
     actor: NetworkConfig = field(default_factory=lambda: NetworkConfig(lr=0.00001))
     critic: NetworkConfig = field(
         default_factory=lambda: NetworkConfig(lr=0.00005, layer_norm=True, scale_inputs=True)
@@ -164,12 +168,25 @@ class AlgorithmConfig:
     def __post_init__(self):
         if self.n_step < 1:
             raise ValueError("algorithm.n_step must be at least 1")
+        if self.grad_clip < 0:
+            raise ValueError("algorithm.grad_clip must not be negative")
 
 
 @dataclass
 class MemoryConfig:
     capacity: int = 1_000_000
     batch_size: int = 256
+    # This share of the AI's rows comes from its newest ``recent_steps`` steps,
+    # so what the current policy does is learned sooner than one row in a
+    # million would allow. Follows the config file, also for resumed runs.
+    recent_fraction: float = 0.25
+    recent_steps: int = 100_000
+
+    def __post_init__(self):
+        if not 0 <= self.recent_fraction <= 1:
+            raise ValueError("memory.recent_fraction must be between 0 and 1")
+        if self.recent_steps < 0:
+            raise ValueError("memory.recent_steps must not be negative")
 
 
 @dataclass

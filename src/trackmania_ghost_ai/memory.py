@@ -46,6 +46,8 @@ class AssistedReplay:
     shaping: Any = None
     n_step = 1
     gamma = 0.99
+    recent_fraction = 0.0
+    recent_steps = 0
 
     def human_samples(self, count):
         return [self.human_pool[random.randrange(len(self.human_pool))] for _ in range(count)]
@@ -84,7 +86,14 @@ class AssistedReplay:
         ends an episode moves to a random neighbour (such a row keeps one
         step), and histories are padded from the episode's first observation.
         """
-        return self.online_rows_at(np.random.randint(len(self), size=count), n, shaping)
+        size = len(self)
+        items = np.random.randint(size, size=count)
+        recent = min(size, int(self.recent_steps))
+        if self.recent_fraction > 0 and 0 < recent < size:
+            # Part of the rows from the newest steps: the current policy's driving.
+            pick = np.random.random_sample(count) < self.recent_fraction
+            items[pick] = size - recent + np.random.randint(recent, size=int(pick.sum()))
+        return self.online_rows_at(items, n, shaping)
 
     def online_rows_at(self, items, n, shaping=None):
         """``online_rows`` for the replay indices ``items`` (as TMRL's ``self[item]``)."""

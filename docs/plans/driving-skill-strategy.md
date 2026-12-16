@@ -143,6 +143,22 @@ recordings.
     a million steps).
   - The lap pools join their laps into one array set after every lap is added
     or evicted.
+- **Recent experience first** (`memory.recent_fraction` 0.25,
+  `memory.recent_steps` 100,000): with a million steps in replay, uniform
+  sampling shows the current policy's newest driving in only one row in a
+  million per step, and most rows come from a much worse driver hours ago. A
+  quarter of the AI's rows now come from its newest 100,000 steps (about 80
+  minutes at 20 Hz), so new mistakes and new lines are learned within
+  minutes, while the rest of the batch still covers the whole replay and
+  keeps old corners from being forgotten. Expert rows are not affected.
+- **Gradient clipping** (`algorithm.grad_clip` 10): the critic and actor
+  updates are limited to a gradient norm of 10. Typical norms are about 2;
+  the limit only acts on rare spikes, such as the first finish bonus (100)
+  or a failure penalty meeting a stale target, which could otherwise throw
+  the networks off. The trainer reports `grad_norm_critic` and
+  `grad_norm_actor` (before clipping).
+- Both settings follow the config file, also for resumed runs, and do not
+  change a run's settings fingerprint.
 
 ## Expected effect and how to verify
 
@@ -156,7 +172,9 @@ recordings.
 Monitoring: the trainer's statistics include `imitation_accepted`, the share
 of example rows the Q-filter still imitates. It falls as the AI overtakes its
 examples. `q_mean` and `backup_mean` should rise slowly and stay close to each
-other; `entropy` shows how random the policy still is.
+other; `entropy` shows how random the policy still is. `grad_norm_critic`
+staying above `grad_clip` most of the time means the critic learning rate is
+too high for the reward scale.
 
 Tuning: if the AI becomes timid (brakes everywhere), lower `wall_penalty`
 and `crash_penalty`. If it drives recklessly into dead ends, raise
@@ -171,7 +189,7 @@ If the crash count stays 0 although it hits walls, lower `crash_speed_drop`.
 | Launch assist, crash info/termination | `src/trackmania_ghost_ai/environment.py` |
 | Elite lap pool and disk store | `src/trackmania_ghost_ai/elite.py` |
 | Mixed sampling and shaping in replay, TMRL list mirror | `src/trackmania_ghost_ai/memory.py` |
-| SAC update: n-step backup, warm-up, Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |
+| SAC update: n-step backup, warm-up, gradient clipping, Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |
 | N-step rows, batch gathering and shaping | `src/trackmania_ghost_ai/steps.py`, `src/trackmania_ghost_ai/demos.py` (`step_arrays`) |
 | LayerNorm critics, critic settings | `src/trackmania_ghost_ai/models.py`, `src/trackmania_ghost_ai/agent.py` |
 | Best-lap driver and episode log | `src/trackmania_ghost_ai/progress.py` |

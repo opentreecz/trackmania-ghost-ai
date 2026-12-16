@@ -196,6 +196,9 @@ tm-train --config configs/training.yaml
 - **More updates per driven step:** batches are gathered from NumPy arrays
   (about 18x faster than TMRL's per-transition sampling), so the trainer
   reaches the configured `max_training_steps_per_env_step`.
+- **Learns from its newest driving:** a quarter of the AI's rows come from its
+  newest 100,000 steps (`memory.recent_fraction`), and gradient clipping
+  (`algorithm.grad_clip`) keeps rare large errors from throwing it off.
 - **Saved results:** `TmrlData/weights/<run>_best.tmod` drives the fastest lap
   so far (`<run>_best.json` has its time); every episode is logged in
   `TmrlData/stats/<run>_episodes.csv`.

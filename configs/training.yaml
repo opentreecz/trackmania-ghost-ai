@@ -87,6 +87,9 @@ algorithm:
   # at n=3), so a crash's cost reaches the steering that caused it sooner.
   # Follows this file also for resumed runs. 1 = plain one-step SAC.
   n_step: 3
+  # Largest gradient norm per update (0 = no limit): a rare large error, such
+  # as a finish bonus or a crash, cannot throw the networks off. Follows this file.
+  grad_clip: 10.0
 
   actor:
     lr: 0.00001
@@ -109,6 +112,11 @@ algorithm:
 memory:
   capacity: 1000000
   batch_size: 256
+  # A share of the AI's rows comes from its newest steps (100,000 = about 80
+  # minutes of driving), so the current policy's mistakes are learned sooner
+  # than one row in a million would allow. Follows this file. 0 = uniform.
+  recent_fraction: 0.25
+  recent_steps: 100000
 
 # ---------------------------------------------------------------------------
 # Training loop

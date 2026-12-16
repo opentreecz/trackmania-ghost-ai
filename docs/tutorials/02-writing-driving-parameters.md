@@ -100,6 +100,7 @@ algorithm:
     hidden_sizes: [256, 256]    # Actor hidden layer widths
     activation: "ReLU"          # Activation function
   n_step: 3                     # Critics learn n-step returns (1 = one-step SAC)
+  grad_clip: 10.0               # Largest gradient norm per update (0 = no limit)
   critic:
     lr: 0.00005                 # Critic learning rate
     hidden_sizes: [256, 256]    # Critic hidden layer widths
@@ -113,6 +114,8 @@ algorithm:
 memory:
   capacity: 1000000             # Replay buffer size (transitions)
   batch_size: 256               # Training batch size
+  recent_fraction: 0.25         # Share of AI rows drawn from the newest steps (0 = uniform)
+  recent_steps: 100000          # How many of the newest steps count as recent
   min_samples: 1000             # Minimum samples before training starts
 
 # ---- Training loop ----
