@@ -228,6 +228,10 @@ class DemosConfig:
     dir: str | None = None  # None = TmrlData/demos
     use_in_training: bool = True
     human_fraction: float = 0.5
+    # The human share shrinks linearly to this over the AI's first
+    # human_decay_steps driven steps; the rows freed go to the AI's own driving.
+    human_fraction_final: float = 0.1
+    human_decay_steps: int = 200_000
     pretrain_steps: int = 200
     # Learning rate of that one-time imitation (None = the actor's SAC rate,
     # which is too small to change a pretrained actor in a few hundred steps).
@@ -240,6 +244,9 @@ class DemosConfig:
     def __post_init__(self):
         if not 0 <= self.human_fraction < 1:
             raise ValueError("demos.human_fraction must be in [0, 1)")
+        if not 0 <= self.human_fraction_final < 1 or self.human_decay_steps < 0:
+            raise ValueError("demos.human_fraction_final must be in [0, 1) and "
+                             "demos.human_decay_steps nonnegative")
         if self.pretrain_steps < 0 or self.imitation_weight < 0:
             raise ValueError("Demo pretraining steps and imitation weight must be nonnegative")
         if self.pretrain_lr is not None and self.pretrain_lr <= 0:

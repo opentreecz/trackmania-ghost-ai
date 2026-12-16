@@ -217,6 +217,7 @@ def add_demos_to_memory(run_instance, cfg: Config) -> int:
     """Remember imports in the checkpoint so resuming does not duplicate laps."""
     memory = run_instance.memory
     memory.human_count = 0
+    memory.human_decay = None
     if not cfg.demos.use_in_training or not cfg.demos.human_fraction:
         return 0
     directory = demos_dir(cfg)
@@ -249,6 +250,10 @@ def add_demos_to_memory(run_instance, cfg: Config) -> int:
     if pool:
         wanted = round(memory.batch_size * cfg.demos.human_fraction)
         memory.human_count = min(memory.batch_size - 1, wanted)
-        logger.info("Assisted replay: %d human + %d AI per batch (%d human transitions).",
-                    memory.human_count, memory.batch_size - memory.human_count, len(pool))
+        final = round(memory.batch_size * cfg.demos.human_fraction_final)
+        memory.human_decay = (final, cfg.demos.human_decay_steps)
+        logger.info("Assisted replay: %d human + %d AI per batch (%d human transitions), "
+                    "shrinking to %d human rows over the AI's first %d driven steps.",
+                    memory.human_count, memory.batch_size - memory.human_count, len(pool),
+                    min(final, memory.human_count), cfg.demos.human_decay_steps)
     return samples

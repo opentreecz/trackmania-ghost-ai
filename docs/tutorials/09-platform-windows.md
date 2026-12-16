@@ -188,7 +188,9 @@ trainer startup. Deleting files doesn't undo a previous import. Without demos,
 training uses only AI data. The default 1,000-sample startup threshold counts
 online experience, not demonstrations.
 
-`demos.human_fraction: 0.5` controls the split. New runs with demos start with
+`demos.human_fraction: 0.5` controls the split at the start; it shrinks to
+`human_fraction_final: 0.1` over the AI's first `human_decay_steps: 200000`
+driven steps. New runs with demos start with
 200 supervised updates (`pretrain_steps`). After the critic warm-up the actor
 also practices the human examples during SAC (`imitation_weight`). Set either
 to zero to disable that part. `use_in_training: false` pauses human sampling

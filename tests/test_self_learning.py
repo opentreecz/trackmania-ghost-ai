@@ -12,7 +12,7 @@ import pytest
 import torch
 from tmrl.networking import Buffer
 
-from trackmania_ghost_ai import pipeline, training
+from trackmania_ghost_ai import demos, pipeline, training
 from trackmania_ghost_ai.config import (
     AlgorithmConfig,
     Config,
@@ -283,6 +283,26 @@ def test_sampled_batches_are_mirrored_in_lidar_mode(tmp_path, monkeypatch, mode)
     torch.testing.assert_close(mirrored[2], plain[2])  # same rewards
 
 
+def test_the_human_share_shrinks_as_the_ai_drives(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch)
+    cfg.elite.enabled = False
+    cfg.memory.capacity = 2000
+    cfg.demos.human_fraction, cfg.demos.human_fraction_final = 0.5, 0.1
+    cfg.demos.human_decay_steps = 200
+    lap = _random_buffer(np.random.default_rng(6), "TM20LIDAR", (40,))
+    demos.save_demo(lap, cfg, demos.demos_dir(cfg))
+    training.configure_session(cfg, str(tmp_path / "run.tcpt"))
+    memory = pipeline.build_training_cls(cfg)().memory
+    assert memory.human_count == 5 and memory.current_human_count() == 5
+    memory.append(_random_buffer(np.random.default_rng(7), "TM20LIDAR", (49, 49)))
+    assert memory.driven_steps() == 100 and memory.current_human_count() == 3
+    assert memory.sample()[-1] == 3
+    memory.append(_random_buffer(np.random.default_rng(8), "TM20LIDAR", (149,)))
+    assert memory.current_human_count() == 1 and memory.sample()[-1] == 1
+    memory.human_decay = None  # checkpoints from before the decay keep their share
+    assert memory.current_human_count() == 5
+
+
 def test_pool_rows_match_lap_transitions(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
     cfg.algorithm.n_step = 3
@@ -479,6 +499,9 @@ def test_config_defaults_and_validation():
     assert cfg.memory.mirror_fraction == 0.25
     with pytest.raises(ValueError):
         MemoryConfig(mirror_fraction=-0.1)
+    assert cfg.demos.human_fraction_final == 0.1 and cfg.demos.human_decay_steps == 200_000
+    with pytest.raises(ValueError):
+        DemosConfig(human_fraction_final=1.0)
     with pytest.raises(ValueError):
         MemoryConfig(recent_fraction=1.5)
     with pytest.raises(ValueError):

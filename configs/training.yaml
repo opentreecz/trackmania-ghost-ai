@@ -161,6 +161,8 @@ demos:
   dir: null                 # null = TmrlData/demos
   use_in_training: true
   human_fraction: 0.5       # 128 human transitions per batch when demos exist (rest: elite + AI)
+  human_fraction_final: 0.1 # the human share shrinks to this (26 rows) over the AI's first
+  human_decay_steps: 200000 # this many driven steps (~2.8 h at 20 Hz); the AI gets the rest
   pretrain_steps: 200       # imitate demonstrations once on a new run (0 disables)
   pretrain_lr: 0.0001       # learning rate of that imitation (null = algorithm.actor.lr)
   imitation_weight: 0.1     # imitation added to the actor's SAC loss, relative to the

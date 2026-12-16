@@ -81,7 +81,11 @@ in-game verification on Windows.
 ```
 
 Check **Trainer** for `Assisted replay: 128 human + 128 AI per batch`. The
-split applies to examples, not to who steers. These are the defaults in
+split applies to examples, not to who steers. It changes as the AI drives:
+the human share shrinks linearly to `human_fraction_final` (26 rows) over the
+AI's first `human_decay_steps` steps (about 2.8 hours), and those rows go to
+the AI's own driving. Your laps teach it to drive at first; later it learns
+mostly from itself and only refers back to your laps. These are the defaults in
 `configs/training.yaml`:
 
 ```yaml
@@ -89,6 +93,8 @@ demos:
   dir: null
   use_in_training: true
   human_fraction: 0.5
+  human_fraction_final: 0.1
+  human_decay_steps: 200000
   pretrain_steps: 200
   pretrain_lr: 0.0001
   imitation_weight: 0.1

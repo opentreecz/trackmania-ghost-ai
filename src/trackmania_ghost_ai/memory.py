@@ -40,6 +40,7 @@ class AssistedReplay:
 
     batch_size: int  # set by the TMRL memory this is mixed into
     human_count = 0
+    human_decay: Any = None  # (final count, driven steps to reach it); None = fixed
     elite_fraction = 0.0
     elite_pool: Any = None
     episode_collector: Any = None
@@ -54,11 +55,24 @@ class AssistedReplay:
     def human_samples(self, count):
         return [self.human_pool[random.randrange(len(self.human_pool))] for _ in range(count)]
 
+    def driven_steps(self) -> int:
+        """Steps the AI has driven into this replay so far (TMRL's ids count every one)."""
+        return int(self.data[0][-1]) + 1 if self.data and len(self.data[0]) else 0
+
+    def current_human_count(self) -> int:
+        """Human rows per batch now: ``human_count``, shrinking as the AI drives."""
+        if not self.human_count or self.human_decay is None:
+            return self.human_count
+        final, steps = self.human_decay
+        progress = min(1.0, self.driven_steps() / steps) if steps else 1.0
+        return int(round(self.human_count + (min(final, self.human_count) - self.human_count)
+                         * progress))
+
     def elite_count(self) -> int:
         if not self.elite_fraction or not self.elite_pool:
             return 0
         wanted = round(self.batch_size * self.elite_fraction)
-        return int(max(0, min(wanted, self.batch_size - 1 - self.human_count)))
+        return int(max(0, min(wanted, self.batch_size - 1 - self.current_human_count())))
 
     def expert_samples(self, human: int, elite: int):
         """``human`` demo and ``elite`` lap transitions, in that order."""
@@ -71,7 +85,7 @@ class AssistedReplay:
         n = max(1, int(self.n_step))
         shaping = self.shaping if self.shaping is not None and self.shaping.active else None
         parts = []
-        pools = ((getattr(self, "human_pool", None), self.human_count),
+        pools = ((getattr(self, "human_pool", None), self.current_human_count()),
                  (self.elite_pool, self.elite_count()))
         for pool, count in pools:
             if pool and count:

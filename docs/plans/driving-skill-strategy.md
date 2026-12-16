@@ -77,7 +77,8 @@ recordings.
   in memory and on disk. Laps of other routes or settings in that folder are
   ignored, so one folder serves all maps.
 - Each batch mixes `elite.fraction` of elite transitions, `demos.human_fraction`
-  of human transitions, and AI replay for the rest.
+  of human transitions, and AI replay for the rest. The human share shrinks
+  over time (see "Learning mostly from itself" below).
 - The actor imitates elite and human actions **only where the critics rate
   them better than the actor's own action** (Q-filter). Once the AI finds a
   faster action, imitation of the old one stops. Combined with discounting
@@ -171,6 +172,16 @@ recordings.
     position on the track, where a mirrored corner would contradict the real
     one.
   - Sampling cost: well under 1 ms per batch.
+- **Learning mostly from itself** (`demos.human_fraction_final` 0.1,
+  `demos.human_decay_steps` 200,000): with recorded laps, 50% of every batch
+  used to be human driving and 20% elite laps, forever, so even after days the
+  AI's own driving, where its current mistakes are, filled only 30% of a
+  batch. The human share now falls linearly with the steps the AI has driven
+  (TMRL's replay ids count every step ever added, so this survives eviction
+  and resumes), from 50% to 10% after about 2.8 hours. The AI's share grows
+  from 30% to 70%. The remaining human rows keep the Q-filtered imitation
+  and the critics' knowledge of your lines alive. A resumed run counts the
+  steps it has already driven, so a long-running one moves to 10% at once.
 - These settings follow the config file, also for resumed runs, and do not
   change a run's settings fingerprint.
 
