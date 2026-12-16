@@ -18,7 +18,7 @@ import torch
 from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
 
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
-from trackmania_ghost_ai.steps import ReplayColumns, StepArrays, concat_rows
+from trackmania_ghost_ai.steps import ReplayColumns, StepArrays, concat_rows, mirror_rows
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,8 @@ class AssistedReplay:
     gamma = 0.99
     recent_fraction = 0.0
     recent_steps = 0
+    mirror_fraction = 0.0
+    mirror_ok = False  # only where observations do not tell the track's side
 
     def human_samples(self, count):
         return [self.human_pool[random.randrange(len(self.human_pool))] for _ in range(count)]
@@ -77,6 +79,9 @@ class AssistedReplay:
         expert = sum(len(part[1]) for part in parts)
         parts.append(self.online_rows(self.batch_size - expert, n, shaping))
         batch = concat_rows(parts)
+        if self.mirror_fraction > 0 and self.mirror_ok:
+            rows = np.random.random_sample(len(batch[1])) < self.mirror_fraction
+            batch = mirror_rows(batch, rows, self.act_buf_len)
         return (*_to_torch(batch, self.device), expert)
 
     def online_rows(self, count, n, shaping=None):
@@ -171,6 +176,7 @@ _LIDAR_COLUMNS = {"actions": 1, "speed": 2, "lidar": 3, "ends": 4, "rewards": 5,
 
 class AssistedLidar(AssistedReplay, MemoryTMLidar):
     columns = _LIDAR_COLUMNS
+    mirror_ok = True
 
 
 class AssistedProgress(AssistedReplay, MemoryTMLidarProgress):

@@ -117,6 +117,10 @@ memory:
   # than one row in a million would allow. Follows this file. 0 = uniform.
   recent_fraction: 0.25
   recent_steps: 100000
+  # A share of every batch is mirrored left to right (LIDAR reversed, steering
+  # negated): the car could have driven it on the mirrored road, so it is extra
+  # experience for free. TM20LIDAR only. Follows this file. 0 = off.
+  mirror_fraction: 0.25
 
 # ---------------------------------------------------------------------------
 # Training loop

@@ -23,6 +23,7 @@ def test_assisted_resume(tmp_path, monkeypatch, mode):
     cfg.demos.pretrain_steps = 2
     cfg.memory.batch_size = 8
     cfg.memory.capacity = 20
+    cfg.memory.mirror_fraction = 0.0  # the steering is checked below
     lap = Buffer()
     online = Buffer()
     for i in range(30):

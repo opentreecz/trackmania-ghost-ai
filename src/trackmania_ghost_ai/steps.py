@@ -157,6 +157,36 @@ def floor_after_ends(ends: np.ndarray) -> np.ndarray:
     return np.concatenate(([0], last_end[:-1] + 1)).astype(np.int64)
 
 
+def mirror_rows(batch: tuple, rows: np.ndarray, history: int) -> tuple:
+    """``batch`` with ``rows`` mirrored left to right: LIDAR beams reversed, steering negated.
+
+    The 19 beams are symmetric around straight ahead (beam 9) and the car's
+    physics are too, so a mirrored step is one the car could have driven on
+    the mirrored road, with the same reward and the same shaping costs.
+    """
+    obs, action, ret, last_obs, *rest = batch
+    return (_mirror_obs(obs, rows, history), _mirror_actions(action, rows), ret,
+            _mirror_obs(last_obs, rows, history), *rest)
+
+
+def _mirror_obs(obs: tuple, rows: np.ndarray, history: int) -> tuple:
+    parts = list(obs)
+    index = len(parts) - history - 1
+    lidar = np.array(parts[index], copy=True)
+    frames = lidar.reshape(len(lidar), -1, LIDAR_BEAMS)
+    frames[rows] = frames[rows, :, ::-1]
+    parts[index] = lidar
+    for j in range(index + 1, len(parts)):
+        parts[j] = _mirror_actions(parts[j], rows)
+    return tuple(parts)
+
+
+def _mirror_actions(actions: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    actions = np.array(actions, copy=True)
+    actions[rows, 2] *= -1
+    return actions
+
+
 def concat_rows(parts: list[tuple]) -> tuple:
     """Join row tuples from several sources (observations part by part)."""
     if len(parts) == 1:

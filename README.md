@@ -199,6 +199,9 @@ tm-train --config configs/training.yaml
 - **Learns from its newest driving:** a quarter of the AI's rows come from its
   newest 100,000 steps (`memory.recent_fraction`), and gradient clipping
   (`algorithm.grad_clip`) keeps rare large errors from throwing it off.
+- **Mirrored experience:** a quarter of every batch is mirrored left to right
+  (LIDAR reversed, steering negated; `memory.mirror_fraction`), so every
+  corner it drives also teaches the opposite one.
 - **Saved results:** `TmrlData/weights/<run>_best.tmod` drives the fastest lap
   so far (`<run>_best.json` has its time); every episode is logged in
   `TmrlData/stats/<run>_episodes.csv`.

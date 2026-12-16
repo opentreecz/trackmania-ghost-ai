@@ -157,7 +157,21 @@ recordings.
   or a failure penalty meeting a stale target, which could otherwise throw
   the networks off. The trainer reports `grad_norm_critic` and
   `grad_norm_actor` (before clipping).
-- Both settings follow the config file, also for resumed runs, and do not
+- **Mirrored experience** (`memory.mirror_fraction` 0.25, `steps.py`
+  `mirror_rows`): TMRL's 19 LIDAR beams are cast every 10 degrees from 90 to
+  270, symmetric around straight ahead, from the centre of the screen, and
+  the car handles the same turning left or right. So a step mirrored left to
+  right (every LIDAR frame reversed, the steering of the action and of the
+  action history negated) is one the car could have driven on the mirrored
+  road, with the same progress reward and the same crash, wall and zig-zag
+  costs. A quarter of every batch, expert rows included, is mirrored. The
+  critics see a right-hand corner's lesson applied to left-hand ones too, and
+  a track with few left turns still teaches them.
+  - TM20LIDAR only: in TM20LIDARPROGRESS the observation includes the
+    position on the track, where a mirrored corner would contradict the real
+    one.
+  - Sampling cost: well under 1 ms per batch.
+- These settings follow the config file, also for resumed runs, and do not
   change a run's settings fingerprint.
 
 ## Expected effect and how to verify
@@ -190,7 +204,7 @@ If the crash count stays 0 although it hits walls, lower `crash_speed_drop`.
 | Elite lap pool and disk store | `src/trackmania_ghost_ai/elite.py` |
 | Mixed sampling and shaping in replay, TMRL list mirror | `src/trackmania_ghost_ai/memory.py` |
 | SAC update: n-step backup, warm-up, gradient clipping, Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |
-| N-step rows, batch gathering and shaping | `src/trackmania_ghost_ai/steps.py`, `src/trackmania_ghost_ai/demos.py` (`step_arrays`) |
+| N-step rows, batch gathering and shaping, mirroring | `src/trackmania_ghost_ai/steps.py`, `src/trackmania_ghost_ai/demos.py` (`step_arrays`) |
 | LayerNorm critics, critic settings | `src/trackmania_ghost_ai/models.py`, `src/trackmania_ghost_ai/agent.py` |
 | Best-lap driver and episode log | `src/trackmania_ghost_ai/progress.py` |
 | Settings | `configs/training.yaml`, `src/trackmania_ghost_ai/config.py` |

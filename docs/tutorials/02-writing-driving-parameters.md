@@ -116,6 +116,7 @@ memory:
   batch_size: 256               # Training batch size
   recent_fraction: 0.25         # Share of AI rows drawn from the newest steps (0 = uniform)
   recent_steps: 100000          # How many of the newest steps count as recent
+  mirror_fraction: 0.25         # Share of each batch mirrored left-right (TM20LIDAR only)
   min_samples: 1000             # Minimum samples before training starts
 
 # ---- Training loop ----

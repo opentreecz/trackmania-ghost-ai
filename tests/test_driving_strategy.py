@@ -155,6 +155,7 @@ def _cfg(tmp_path, monkeypatch, mode="TM20LIDAR"):
     cfg.demos.pretrain_steps = 2
     cfg.memory.batch_size = 10
     cfg.memory.capacity = 200
+    cfg.memory.mirror_fraction = 0.0  # tests check exact steering values
     cfg.elite.max_laps = 2
     cfg.elite.fraction = 0.3
     return cfg

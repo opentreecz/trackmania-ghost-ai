@@ -181,10 +181,16 @@ class MemoryConfig:
     # million would allow. Follows the config file, also for resumed runs.
     recent_fraction: float = 0.25
     recent_steps: int = 100_000
+    # This share of every batch is mirrored left to right (LIDAR beams
+    # reversed, steering negated): extra experience for free. LIDAR mode only;
+    # with track progress the observation tells left and right turns apart.
+    mirror_fraction: float = 0.25
 
     def __post_init__(self):
         if not 0 <= self.recent_fraction <= 1:
             raise ValueError("memory.recent_fraction must be between 0 and 1")
+        if not 0 <= self.mirror_fraction <= 1:
+            raise ValueError("memory.mirror_fraction must be between 0 and 1")
         if self.recent_steps < 0:
             raise ValueError("memory.recent_steps must not be negative")
 

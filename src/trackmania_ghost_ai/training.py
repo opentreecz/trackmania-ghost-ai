@@ -274,6 +274,7 @@ def settings_fingerprint(cfg: Config) -> str:
     memory = asdict(cfg.memory)
     memory.pop("recent_fraction")
     memory.pop("recent_steps")
+    memory.pop("mirror_fraction")
     for network in ("actor", "critic", "entropy"):
         for option in ("layer_norm", "scale_inputs"):
             if not algorithm[network][option]:
@@ -335,6 +336,7 @@ def configure_run(run_instance, cfg: Config) -> None:
     memory.n_step = cfg.algorithm.n_step
     memory.recent_fraction = cfg.memory.recent_fraction
     memory.recent_steps = cfg.memory.recent_steps
+    memory.mirror_fraction = cfg.memory.mirror_fraction
     agent.grad_clip = cfg.algorithm.grad_clip
     memory.gamma = agent.gamma  # the run's own discount, also when resumed
     add_demos_to_memory(run_instance, cfg)

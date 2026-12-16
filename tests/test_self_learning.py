@@ -22,7 +22,7 @@ from trackmania_ghost_ai.config import (
 )
 from trackmania_ghost_ai.models import MLPQFunction
 from trackmania_ghost_ai.shaping import Shaping
-from trackmania_ghost_ai.steps import StepArrays, floor_after_ends
+from trackmania_ghost_ai.steps import StepArrays, floor_after_ends, mirror_rows
 
 from .test_driving_strategy import _cfg, _episode, _obs
 
@@ -245,6 +245,44 @@ def test_part_of_the_online_rows_are_recent(tmp_path, monkeypatch):
     assert (seen[1] >= len(memory) - 100).mean() < 0.15
 
 
+def test_mirrored_rows_reverse_the_lidar_and_steering():
+    rng = np.random.default_rng(3)
+    obs = (rng.random((3, 1)), rng.random((3, 38)), rng.random((3, 3)), rng.random((3, 3)))
+    batch = (obs, rng.random((3, 3)), rng.random(3), tuple(x + 1 for x in obs),
+             np.zeros(3), np.zeros(3), np.ones(3))
+    rows = np.array([True, False, True])
+    out = mirror_rows(batch, rows, history=2)
+    np.testing.assert_array_equal(out[0][1][0, :19], obs[1][0, 18::-1])
+    np.testing.assert_array_equal(out[0][1][0, 19:], obs[1][0, :18:-1])  # each frame on its own
+    np.testing.assert_array_equal(out[0][1][1], obs[1][1])
+    np.testing.assert_array_equal(out[1][:, 2], batch[1][:, 2] * [-1, 1, -1])
+    np.testing.assert_array_equal(out[1][:, :2], batch[1][:, :2])
+    for j in (2, 3):
+        np.testing.assert_array_equal(out[3][j][:, 2], batch[3][j][:, 2] * [-1, 1, -1])
+    np.testing.assert_array_equal(out[0][0], obs[0])
+    twice = mirror_rows(out, rows, history=2)
+    _assert_same(twice, batch)
+    np.testing.assert_array_equal(obs[1][0, :19], batch[0][1][0, :19])  # input untouched
+
+
+@pytest.mark.parametrize("mode", ["TM20LIDAR", "TM20LIDARPROGRESS"])
+def test_sampled_batches_are_mirrored_in_lidar_mode(tmp_path, monkeypatch, mode):
+    cfg = _cfg(tmp_path, monkeypatch, mode)
+    cfg.elite.enabled = False
+    training.configure_session(cfg, str(tmp_path / "run.tcpt"))
+    memory = pipeline.build_training_cls(cfg)().memory
+    memory.append(_random_buffer(np.random.default_rng(4), mode, (30, 40)))
+    memory.mirror_fraction = 0.0
+    np.random.seed(5)
+    plain = memory.sample()
+    memory.mirror_fraction = 1.0
+    np.random.seed(5)
+    mirrored = memory.sample()
+    sign = -1 if mode == "TM20LIDAR" else 1
+    torch.testing.assert_close(mirrored[1][:, 2], sign * plain[1][:, 2])
+    torch.testing.assert_close(mirrored[2], plain[2])  # same rewards
+
+
 def test_pool_rows_match_lap_transitions(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path, monkeypatch)
     cfg.algorithm.n_step = 3
@@ -414,6 +452,7 @@ def test_live_settings_do_not_change_the_fingerprint():
     a, b = Config(), Config()
     b.algorithm.n_step, b.algorithm.grad_clip = 7, 0.0
     b.memory.recent_fraction, b.memory.recent_steps = 0.9, 5
+    b.memory.mirror_fraction = 0.0
     assert training.settings_fingerprint(a) == training.settings_fingerprint(b)
     b.algorithm.critic.layer_norm = not a.algorithm.critic.layer_norm
     assert training.settings_fingerprint(a) != training.settings_fingerprint(b)
@@ -437,6 +476,9 @@ def test_config_defaults_and_validation():
     assert cfg.reward.failure_penalty == 5.0 and cfg.demos.pretrain_lr == 0.0001
     assert cfg.algorithm.grad_clip == 10.0
     assert cfg.memory.recent_fraction == 0.25 and cfg.memory.recent_steps == 100_000
+    assert cfg.memory.mirror_fraction == 0.25
+    with pytest.raises(ValueError):
+        MemoryConfig(mirror_fraction=-0.1)
     with pytest.raises(ValueError):
         MemoryConfig(recent_fraction=1.5)
     with pytest.raises(ValueError):
