@@ -185,6 +185,24 @@ recordings.
 - These settings follow the config file, also for resumed runs, and do not
   change a run's settings fingerprint.
 
+### Safeguards for long runs
+- **Broken numbers never reach the networks.** Rows with a non-finite
+  observation, action, reward or discount (a glitched frame, say) are dropped
+  from the batch before the update (`dropped_rows` in the statistics). A
+  critic or actor update whose loss or gradient norm is still not finite,
+  for example because the critics diverged, is skipped instead of applied.
+  One NaN step used to make every weight NaN, and the next timed save wrote
+  that into the checkpoint, losing the whole run. The trainer warns on the
+  first skip and every 100th after it. `grad_norm_critic` and
+  `grad_norm_actor` are now reported also with `grad_clip: 0`.
+- **A time limit the AI can beat.** The worker measures the reward route
+  (`TmrlData/reward/reward.pkl`, points 0.1 m apart) and warns when
+  `environment.rtgym.ep_max_length` only allows finishing above an average
+  of 100 km/h, a speed a learning AI rarely reaches. Episodes that always
+  stop at the time limit never earn the finish bonus or an elite lap, so the
+  AI could not learn to finish at all. The warning gives the
+  `ep_max_length` that allows 100 km/h.
+
 ## Expected effect and how to verify
 
 | Goal | Check |
@@ -211,7 +229,7 @@ If the crash count stays 0 although it hits walls, lower `crash_speed_drop`.
 | Piece | File |
 |---|---|
 | Shaping and crash detection | `src/trackmania_ghost_ai/shaping.py` |
-| Launch assist, crash info/termination | `src/trackmania_ghost_ai/environment.py` |
+| Launch assist, crash info/termination, time-limit check | `src/trackmania_ghost_ai/environment.py` |
 | Elite lap pool and disk store | `src/trackmania_ghost_ai/elite.py` |
 | Mixed sampling and shaping in replay, TMRL list mirror | `src/trackmania_ghost_ai/memory.py` |
 | SAC update: n-step backup, warm-up, gradient clipping, Q-filtered imitation, new-run/resume wiring | `src/trackmania_ghost_ai/training.py` |

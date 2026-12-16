@@ -25,7 +25,8 @@ environment:
     time_step_duration: 0.05   # 20 Hz control frequency
     start_obs_capture: 0.04
     act_buf_len: 2             # number of previous actions in observation
-    ep_max_length: 2000        # max steps per episode (~100 s)
+    ep_max_length: 2000        # max steps per episode (~100 s); the worker warns if the
+                               # route needs more than 100 km/h on average to finish in time
     benchmark: false
 
 # ---------------------------------------------------------------------------

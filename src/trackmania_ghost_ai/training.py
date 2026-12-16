@@ -99,18 +99,42 @@ class GhostSacAgent(SpinupSacAgent):
       ``actor_frozen_steps`` updates, only the critics learn, so their early,
       random estimates cannot spoil it.
     - Critic and actor gradients are clipped to ``grad_clip`` (0 = off).
+      Updates whose loss or gradient is not finite are skipped.
     """
 
     imitation_weight = 0.0
     imitation_q_filter = False
     actor_frozen_steps = 0
     grad_clip = 0.0
+    skipped_updates = 0
 
-    def _clip(self, modules, stats, name):
-        if self.grad_clip > 0:
+    def _step(self, optimizer, loss, modules, stats, name) -> bool:
+        """Apply ``loss`` to ``modules`` unless its value or gradient is not finite.
+
+        A single NaN step would ruin the networks for good, and the next save
+        would write them into the checkpoint.
+        """
+        optimizer.zero_grad()
+        if torch.isfinite(loss):
+            loss.backward()
             parameters = [p for module in modules for p in module.parameters()]
-            norm = torch.nn.utils.clip_grad_norm_(parameters, self.grad_clip)
+            if self.grad_clip > 0:
+                norm = torch.nn.utils.clip_grad_norm_(parameters, self.grad_clip)
+            else:
+                norm = torch.nn.utils.clip_grad_norm_(parameters, float("inf"))
             stats[name] = float(norm)
+            if torch.isfinite(norm):
+                optimizer.step()
+                return True
+            optimizer.zero_grad()
+        self._skipped(f"non-finite {name.replace('grad_norm_', '')} loss or gradient")
+        return False
+
+    def _skipped(self, what):
+        self.skipped_updates += 1
+        if self.skipped_updates == 1 or self.skipped_updates % 100 == 0:
+            logger.warning("Skipped %d times so far: %s. Check the replay for broken "
+                           "samples or lower the learning rates.", self.skipped_updates, what)
 
     def imitation_loss(self, obs, actions, q_filter=False):
         """Supervised loss towards ``actions`` as ``(loss or None, accepted share)``.
@@ -164,8 +188,19 @@ class GhostSacAgent(SpinupSacAgent):
 
     def train(self, batch):
         o, a, r, o2, d, discount, expert = self._unpack(batch)
-        alpha = self._alpha()
         stats = {}
+        rows = _finite_rows(o, a, r, o2, d, discount)
+        if not bool(rows.all()):
+            stats["dropped_rows"] = float((~rows).sum())
+            self._skipped("non-finite rows in the batch")
+            if not bool(rows.any()):
+                return stats
+            expert = int(rows[:expert].sum())
+            o, o2 = tuple(x[rows] for x in o), tuple(x[rows] for x in o2)
+            a, r, d = a[rows], r[rows], d[rows]
+            if torch.is_tensor(discount):
+                discount = discount[rows]
+        alpha = self._alpha()
 
         # Critics: (n-step) Bellman backup with the target critics.
         with torch.no_grad():
@@ -175,10 +210,8 @@ class GhostSacAgent(SpinupSacAgent):
         q1 = self.model.q1(o, a)
         q2 = self.model.q2(o, a)
         loss_q = (((q1 - backup) ** 2).mean() + ((q2 - backup) ** 2).mean()) / 2
-        self.q_optimizer.zero_grad()
-        loss_q.backward()
-        self._clip((self.model.q1, self.model.q2), stats, "grad_norm_critic")
-        self.q_optimizer.step()
+        self._step(self.q_optimizer, loss_q, (self.model.q1, self.model.q2), stats,
+                   "grad_norm_critic")
         stats["loss_critic"] = loss_q.detach().item()
         stats["q_mean"] = q1.detach().mean().item()
         stats["backup_mean"] = backup.mean().item()
@@ -220,20 +253,31 @@ class GhostSacAgent(SpinupSacAgent):
                     # size the values have grown to.
                     scale = q_pi.detach().abs().mean().clamp(min=1.0)
                     loss_pi = loss_pi + self.imitation_weight * scale * imitation
-            self.pi_optimizer.zero_grad()
-            loss_pi.backward()
-            self._clip((self.model.actor,), stats, "grad_norm_actor")
-            self.pi_optimizer.step()
+            self._step(self.pi_optimizer, loss_pi, (self.model.actor,), stats,
+                       "grad_norm_actor")
         finally:
             self.model.q1.requires_grad_(True)
             self.model.q2.requires_grad_(True)
 
         if self.learn_entropy_coef:
             loss_alpha = -(self.log_alpha * (logp_pi.detach() + self.target_entropy)).mean()
-            self.alpha_optimizer.zero_grad()
-            loss_alpha.backward()
-            self.alpha_optimizer.step()
+            if torch.isfinite(loss_alpha):
+                self.alpha_optimizer.zero_grad()
+                loss_alpha.backward()
+                self.alpha_optimizer.step()
         return stats
+
+
+def _finite_rows(*tensors):
+    """Which batch rows hold only finite numbers."""
+    rows = None
+    for tensor in tensors:
+        for part in tensor if isinstance(tensor, tuple) else (tensor,):
+            if not torch.is_tensor(part):
+                continue  # TMRL's batches give the discount as a number
+            ok = torch.isfinite(part.reshape(len(part), -1)).all(dim=1)
+            rows = ok if rows is None else rows & ok
+    return rows
 
 
 class GhostTrainingOffline(TorchTrainingOffline):

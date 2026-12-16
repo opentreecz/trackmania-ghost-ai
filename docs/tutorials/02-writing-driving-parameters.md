@@ -64,7 +64,7 @@ environment:
     time_step_duration: 0.05    # Seconds per step (0.05 = 20 Hz)
     start_obs_capture: 0.04     # When to capture observation within the step
     act_buf_len: 2              # Previous actions included in observation
-    ep_max_length: 2000         # Max steps per episode (2000 * 0.05 = 100s)
+    ep_max_length: 2000         # Max steps per episode (2000 * 0.05 = 100s); raise it for long routes
     benchmark: false            # Timing benchmark mode
 
 # ---- Observation ----

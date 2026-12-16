@@ -7,6 +7,7 @@ Provides helper functions to set up the ``GenericGymEnv`` with the correct
 from __future__ import annotations
 
 import logging
+import pickle
 from functools import partial as _partial
 from typing import Any
 
@@ -14,7 +15,7 @@ import numpy as np
 import rtgym
 from tmrl.envs import GenericGymEnv
 
-from trackmania_ghost_ai.config import Config, tmrl_interface_name
+from trackmania_ghost_ai.config import TMRL_DATA_DIR, Config, tmrl_interface_name
 from trackmania_ghost_ai.demos import human_action
 from trackmania_ghost_ai.shaping import crash_severity, driven_control
 
@@ -187,6 +188,39 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
     return GhostInterface
 
 
+# Below this average speed a learning AI should still be able to finish.
+LEARNING_SPEED_KMH = 100.0
+
+
+def check_episode_limit(cfg: Config, route=None) -> float | None:
+    """Warn if the time limit only allows finishing the route at racing speed.
+
+    An episode that always reaches ``ep_max_length`` before the finish never
+    earns the finish bonus or an elite lap, so the AI cannot learn to finish.
+    Returns the average speed (km/h) a finish needs, or None without a route.
+    """
+    route = TMRL_DATA_DIR / "reward" / "reward.pkl" if route is None else route
+    try:
+        with open(route, "rb") as file:
+            points = np.asarray(pickle.load(file), dtype=np.float64)
+    except (OSError, pickle.UnpicklingError, EOFError, ValueError, TypeError):
+        return None
+    if points.ndim != 2 or len(points) < 2:
+        return None
+    length = float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum())
+    rtgym_cfg = cfg.environment.rtgym
+    seconds = rtgym_cfg.ep_max_length * rtgym_cfg.time_step_duration
+    needed = length / seconds * 3.6
+    if needed > LEARNING_SPEED_KMH:
+        steps = int(np.ceil(length / (LEARNING_SPEED_KMH / 3.6) / rtgym_cfg.time_step_duration))
+        logger.warning(
+            "The route is %.0f m long, but episodes end after %.0f s (ep_max_length %d): "
+            "finishing needs an average of %.0f km/h. A learning AI is slower, so it would "
+            "rarely reach the finish. Set environment.rtgym.ep_max_length to at least %d.",
+            length, seconds, rtgym_cfg.ep_max_length, needed, steps)
+    return needed
+
+
 def make_env_cls(cfg: Config, human: bool = False, takeover=None):
     """Return a partially-initialised ``GenericGymEnv`` class.
 
@@ -212,4 +246,5 @@ def make_env_cls(cfg: Config, human: bool = False, takeover=None):
         cfg.reward.backward_penalty,
         "you" if human else "AI",
     )
+    check_episode_limit(cfg)
     return env_cls

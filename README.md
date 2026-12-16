@@ -203,6 +203,9 @@ tm-train --config configs/training.yaml
   in each batch shrinks from 50% to 10% over the AI's first 200,000 steps
   (`demos.human_fraction_final`, `human_decay_steps`), giving the rows to the
   AI's own driving.
+- **Safe long runs:** broken samples and non-finite updates are skipped
+  instead of turning the networks (and the next checkpoint) into NaN, and
+  the worker warns when `ep_max_length` is too short to finish the route.
 - **Mirrored experience:** a quarter of every batch is mirrored left to right
   (LIDAR reversed, steering negated; `memory.mirror_fraction`), so every
   corner it drives also teaches the opposite one.

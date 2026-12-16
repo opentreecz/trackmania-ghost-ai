@@ -434,7 +434,29 @@ def test_gradients_are_clipped(tmp_path, monkeypatch):
         [p for q in (agent.model.q1, agent.model.q2) for p in q.parameters()], float("inf"))
     assert float(norm) <= 1e-3 * 1.01  # the step used the clipped gradients
     agent.grad_clip = 0.0
-    assert "grad_norm_critic" not in agent.train(_batch())
+    assert agent.train(_batch())["grad_norm_critic"] > 0  # still reported, not clipped
+
+
+def test_non_finite_rows_and_updates_are_skipped(tmp_path, monkeypatch):
+    agent = _agent(tmp_path, monkeypatch).agent
+    obs, a, r, *rest = _batch(expert=3)
+    obs = (obs[0], obs[1].clone(), *obs[2:])
+    obs[1][0, 0] = float("inf")  # a broken observation in an expert row
+    r = r.clone()
+    r[5] = float("nan")  # and a broken reward in an AI row
+    stats = agent.train((obs, a, r, *rest))
+    assert stats["dropped_rows"] == 2 and "loss_critic" in stats
+    assert agent.skipped_updates == 1
+    assert all(torch.isfinite(p).all() for p in agent.model.parameters())
+
+    # A loss that is not finite (diverged critics) skips the step.
+    before = [p.clone() for p in agent.model.q1.parameters()]
+    monkeypatch.setattr(agent.model.q1, "forward", lambda o, a: torch.full((len(a),), float("inf")))
+    stats = agent.train(_batch())
+    assert agent.skipped_updates >= 2 and "grad_norm_critic" not in stats
+    monkeypatch.undo()
+    for x, y in zip(before, agent.model.q1.parameters()):
+        torch.testing.assert_close(x, y)
 
 
 def test_discount_comes_from_the_batch(tmp_path, monkeypatch):
@@ -510,3 +532,23 @@ def test_config_defaults_and_validation():
         AlgorithmConfig(n_step=0)
     with pytest.raises(ValueError):
         DemosConfig(pretrain_lr=0.0)
+
+
+def test_episode_limit_warns_when_the_finish_needs_racing_speed(tmp_path, caplog):
+    import pickle
+
+    from trackmania_ghost_ai.environment import check_episode_limit
+
+    cfg = Config()
+    route = tmp_path / "reward.pkl"
+    points = np.zeros((3001, 3))
+    points[:, 0] = np.arange(3001) * 1.0  # 3 km
+    route.write_bytes(pickle.dumps(points))
+    cfg.environment.rtgym.ep_max_length = 2000  # 100 s: 108 km/h needed
+    assert check_episode_limit(cfg, route) == pytest.approx(108.0)
+    assert "at least 2160" in caplog.text
+    caplog.clear()
+    cfg.environment.rtgym.ep_max_length = 3000
+    assert check_episode_limit(cfg, route) == pytest.approx(72.0)
+    assert not caplog.text
+    assert check_episode_limit(cfg, tmp_path / "missing.pkl") is None
