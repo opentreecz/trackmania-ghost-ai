@@ -206,6 +206,9 @@ tm-train --config configs/training.yaml
 - **Safe long runs:** broken samples and non-finite updates are skipped
   instead of turning the networks (and the next checkpoint) into NaN, and
   the worker warns when `ep_max_length` is too short to finish the route.
+  When TrackMania stops sending data (map unloaded, Openplanet plugin
+  reloaded), the worker waits and reconnects instead of hanging, then
+  restarts the episode.
 - **Mirrored experience:** a quarter of every batch is mirrored left to right
   (LIDAR reversed, steering negated; `memory.mirror_fraction`), so every
   corner it drives also teaches the opposite one.

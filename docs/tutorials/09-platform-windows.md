@@ -273,4 +273,5 @@ Network: WSL2 and Windows share `localhost`, so the default
 | OpenPlanet missing after update  | Reinstall OpenPlanet (TM2020 updates break it)    |
 | Window not at top-left           | Drag to corner, or use `Win+Left` then `Win+Up`  |
 | Game window loses focus          | Click TM2020 window after starting the worker     |
+| Worker logs `No data from TrackMania for 10 s` (TMRL's own tools: `OpenPlanet stopped sending data since more than 10.0s`) | The TMRL Grab Data plugin only sends while the car is on a loaded map. Load the map; if the Openplanet log (**F3** > Openplanet > Log) shows an error, reload the plugin (**F3** > Developer > (Re)load plugin > TMRL Grab Data). The worker waits, reconnects and restarts the episode by itself. |
 | Antivirus blocks vgamepad        | Add an exception for the ViGEmBus driver          |

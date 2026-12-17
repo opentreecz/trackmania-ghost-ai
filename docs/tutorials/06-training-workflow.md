@@ -273,6 +273,7 @@ than `time_step_duration` (50 ms).
 |------------------------------------|------------------------------------------|-----------------------------------|
 | Worker crashes on startup          | Python version >= 3.10?                  | Upgrade Python                    |
 | "Connection refused"               | Is the server running?                   | Start server first                |
+| "No data from TrackMania"          | Map loaded? Openplanet log errors?       | Load the map or reload the plugin (F3); the worker resumes by itself |
 | "No module named vgamepad"         | Is vgamepad installed?                   | `pip install vgamepad`            |
 | Car not moving                     | Is the game window focused?              | Click the game window             |
 | LIDAR all zeros                    | Is the track black-bordered?             | Use tmrl-test or tmrl-train maps  |

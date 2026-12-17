@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import pickle
+import time
 from functools import partial as _partial
 from typing import Any
 
@@ -17,6 +18,7 @@ from tmrl.envs import GenericGymEnv
 
 from trackmania_ghost_ai.config import TMRL_DATA_DIR, Config, tmrl_interface_name
 from trackmania_ghost_ai.demos import human_action
+from trackmania_ghost_ai.openplanet import OUTAGE_SECONDS, OpenPlanetClient
 from trackmania_ghost_ai.shaping import crash_severity, driven_control
 
 logger = logging.getLogger(__name__)
@@ -70,22 +72,19 @@ def resolve_tmrl_interface(cfg: Config, human: bool = False, takeover=None):
     string.  The project config keeps a readable string alias, which is mapped
     here to the corresponding TMRL interface class, extended with this
     project's driving rules.  ``human=True`` lets the player drive instead.
+    TMRL's interfaces receive the game's data through ``OpenPlanetClient``.
     """
 
     try:
-        from tmrl.custom.tm.tm_gym_interfaces import (
-            TM2020InterfaceLidar,
-            TM2020InterfaceLidarProgress,
-        )
+        from tmrl.custom.tm import tm_gym_interfaces as interfaces
     except ImportError:  # pragma: no cover - compatibility with older tmrl
-        from tmrl.custom.custom_gym_interfaces import (
-            TM2020InterfaceLidar,
-            TM2020InterfaceLidarProgress,
-        )
+        from tmrl.custom import custom_gym_interfaces as interfaces
 
+    # TMRL's own client fails after 10 s without data and never reconnects.
+    interfaces.TM2020OpenPlanetClient = OpenPlanetClient
     base_cls = {
-        "TM20LIDAR": TM2020InterfaceLidar,
-        "TM20LIDARPROGRESS": TM2020InterfaceLidarProgress,
+        "TM20LIDAR": interfaces.TM2020InterfaceLidar,
+        "TM20LIDARPROGRESS": interfaces.TM2020InterfaceLidarProgress,
     }[tmrl_interface_name(cfg.environment.interface)]
     interface_cls = with_driving_rules(
         base_cls,
@@ -121,6 +120,9 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
       episode once the launch is over.
     - A finish is marked ``info["finished"]``.  Keys are only added when true,
       so the replay memory's info dicts stay empty for ordinary steps.
+    - A step that waited ``OUTAGE_SECONDS`` or longer for the game's data is
+      marked ``info["stalled"]`` (the seconds waited); ``GhostGymEnv`` ends
+      the episode there.
     - ``human``: the player drives.  The AI's controls are never sent, and the
       player's inputs travel with the observation from the same plugin packet.
     """
@@ -131,14 +133,20 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
         _steps = 0
         _finished = False
         _braking = False
+        _stalled = 0.0
 
         def reset(self, *args, **kwargs):
             result = super().reset(*args, **kwargs)
             self._steps = 0
+            self._stalled = 0.0  # an outage before the episode is not part of it
             return result
 
         def grab_lidar_speed_and_data(self):
+            start = time.monotonic()
             result = super().grab_lidar_speed_and_data()
+            waited = time.monotonic() - start
+            if waited >= OUTAGE_SECONDS:
+                self._stalled = waited
             data = result[-1]
             self._speed = float(data[0])
             self._finished = bool(data[8])
@@ -169,6 +177,9 @@ def with_driving_rules(base_cls, *, human: bool, brake_min_speed: float, backwar
             start_index = self.reward_function.cur_idx
             previous_speed = self._speed
             obs, rew, terminated, info = super().get_obs_rew_terminated_info()
+            if self._stalled:
+                info["stalled"] = self._stalled
+                self._stalled = 0.0
             if human or takeover:
                 info.update(action=self._input, finished=self._finished, human=self._manual)
             elif self._finished:
@@ -221,8 +232,27 @@ def check_episode_limit(cfg: Config, route=None) -> float | None:
     return needed
 
 
+class GhostGymEnv(GenericGymEnv):
+    """``GenericGymEnv`` that ends the episode after an outage of the game's data.
+
+    After an outage the car's state no longer follows from the AI's actions
+    (the race may even have restarted), so the episode is truncated there, not
+    failed, and rtgym's ``wait()`` releases the controller and restarts the
+    race as at any episode end.
+    """
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = super().step(action)
+        if info.get("stalled") and not (terminated or truncated):
+            logger.warning("Episode ended early: TrackMania sent no data for %.0f s.",
+                           info["stalled"])
+            truncated = True
+            self.unwrapped.wait()
+        return obs, reward, terminated, truncated, info
+
+
 def make_env_cls(cfg: Config, human: bool = False, takeover=None):
-    """Return a partially-initialised ``GenericGymEnv`` class.
+    """Return a partially-initialised ``GhostGymEnv`` class.
 
     This is the ``env_cls`` expected by tmrl's ``RolloutWorker`` and
     ``TorchTrainingOffline``.  ``human=True`` builds it for recording the
@@ -232,7 +262,7 @@ def make_env_cls(cfg: Config, human: bool = False, takeover=None):
         "id": "real-time-gym-ts-v1",
         "gym_kwargs": {"config": make_rtgym_config(cfg, human=human, takeover=takeover)},
     }
-    env_cls = _partial(GenericGymEnv, **gym_kwargs)
+    env_cls = _partial(GhostGymEnv, **gym_kwargs)
 
     logger.info(
         "Environment: interface=%s, dt=%.3f, act_buf=%d, ep_max=%d, "

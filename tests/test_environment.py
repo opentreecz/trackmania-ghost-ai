@@ -13,7 +13,8 @@ from trackmania_ghost_ai.config import Config
 
 def _load_environment_with_fake_tmrl(monkeypatch):
     class GenericGymEnv:
-        pass
+        def step(self, action):
+            return self.result
 
     class TM2020Interface:
         pass
@@ -62,6 +63,9 @@ def test_rtgym_config_resolves_interface_callable(monkeypatch):
     assert interface.keywords["img_hist_len"] == cfg.environment.img_hist_len
     assert interface.keywords["gamepad"] is True
     assert not isinstance(interface, str)
+    # TMRL's interfaces connect to the game with the client that survives outages.
+    tmrl_interfaces = sys.modules["tmrl.custom.tm.tm_gym_interfaces"]
+    assert tmrl_interfaces.TM2020OpenPlanetClient is environment.OpenPlanetClient
 
 
 def test_rtgym_config_waits_on_done_like_tmrl(monkeypatch):
@@ -178,3 +182,56 @@ def test_backward_penalty_zero_keeps_tmrl_reward(monkeypatch):
     _, reward, _, _ = interface.get_obs_rew_terminated_info()
 
     assert reward == 0.5
+
+
+# ---------------------------------------------------------------------------
+# Outages of the game's data
+# ---------------------------------------------------------------------------
+
+
+def test_a_step_that_waited_out_an_outage_is_marked_stalled(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+    clock = [0.0]
+    monkeypatch.setattr(environment, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+
+    class Interface(FakeLidarInterface):
+        wait = 0.0  # seconds the next packet takes to arrive
+
+        def grab_lidar_speed_and_data(self):
+            clock[0] += self.wait
+            return super().grab_lidar_speed_and_data()
+
+        def reset(self):
+            self.grab_lidar_speed_and_data()  # as TMRL does
+
+        def get_obs_rew_terminated_info(self):
+            self.grab_lidar_speed_and_data()  # as TMRL does
+            return super().get_obs_rew_terminated_info()
+
+    interface = environment.with_driving_rules(Interface, human=False, brake_min_speed=0.0,
+                                               backward_penalty=0.0)()
+    interface.wait = 9.0  # a slow game, not yet gone
+    assert interface.get_obs_rew_terminated_info()[3] == {}
+    interface.wait = 12.0
+    assert interface.get_obs_rew_terminated_info()[3] == {"stalled": 12.0}
+    interface.reset()  # an outage before the episode is not part of it
+    interface.wait = 0.0
+    assert interface.get_obs_rew_terminated_info()[3] == {}
+
+
+def test_a_stalled_step_ends_the_episode_truncated(monkeypatch):
+    environment, _ = _load_environment_with_fake_tmrl(monkeypatch)
+    assert environment.make_env_cls(Config()).func is environment.GhostGymEnv
+    env = environment.GhostGymEnv()
+    waits = []
+    env.unwrapped = types.SimpleNamespace(wait=lambda: waits.append(True))
+
+    env.result = ("obs", 0.1, False, False, {})
+    assert env.step(None)[2:4] == (False, False) and waits == []
+
+    env.result = ("obs", 0.1, False, False, {"stalled": 12.0})
+    assert env.step(None)[2:4] == (False, True)  # not a failure
+    assert waits == [True]  # controller released and race restarted, as at any episode end
+
+    env.result = ("obs", 100.0, True, False, {"stalled": 12.0})  # rtgym already ended it
+    assert env.step(None)[2:4] == (True, False) and waits == [True]
