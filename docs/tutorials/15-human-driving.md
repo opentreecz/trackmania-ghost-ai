@@ -80,7 +80,8 @@ in-game verification on Windows.
 .\scripts\windows\start_all.ps1 -Mode Split
 ```
 
-Check **Trainer** for `Assisted replay: 128 human + 128 AI per batch`. The
+Check **Trainer** for `Assisted replay: 128 human + 128 AI per batch` (a resumed
+run shows its current split). The
 split applies to examples, not to who steers. It changes as the AI drives:
 the human share shrinks linearly to `human_fraction_final` (26 rows) over the
 AI's first `human_decay_steps` steps (about 2.8 hours), and those rows go to

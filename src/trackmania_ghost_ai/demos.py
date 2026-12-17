@@ -252,8 +252,11 @@ def add_demos_to_memory(run_instance, cfg: Config) -> int:
         memory.human_count = min(memory.batch_size - 1, wanted)
         final = round(memory.batch_size * cfg.demos.human_fraction_final)
         memory.human_decay = (final, cfg.demos.human_decay_steps)
-        logger.info("Assisted replay: %d human + %d AI per batch (%d human transitions), "
-                    "shrinking to %d human rows over the AI's first %d driven steps.",
-                    memory.human_count, memory.batch_size - memory.human_count, len(pool),
-                    min(final, memory.human_count), cfg.demos.human_decay_steps)
+        now = memory.current_human_count()  # a resumed run may be well into the decay
+        logger.info("Assisted replay: %d human + %d AI per batch (%d human transitions); "
+                    "human rows go from %d to %d over the AI's first %d driven steps "
+                    "(%d driven so far).",
+                    now, memory.batch_size - now, len(pool), memory.human_count,
+                    min(final, memory.human_count), cfg.demos.human_decay_steps,
+                    memory.driven_steps())
     return samples

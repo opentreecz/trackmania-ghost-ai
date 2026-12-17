@@ -182,7 +182,8 @@ Get-ChildItem "$HOME\TmrlData\demos\lap-*.npz"
 .\scripts\windows\start_all.ps1 -Mode Split
 ```
 
-Look for `Assisted replay: 128 human + 128 AI per batch` in Trainer. Matching
+Look for `Assisted replay: 128 human + 128 AI per batch` in Trainer (a resumed
+run shows its current split). Matching
 laps and corrections live in a separate checkpointed pool. New files load at
 trainer startup. Deleting files doesn't undo a previous import. Without demos,
 training uses only AI data. The default 1,000-sample startup threshold counts

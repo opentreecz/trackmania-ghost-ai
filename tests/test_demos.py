@@ -34,7 +34,9 @@ def test_trajectory_mismatch_and_duplicate_import(tmp_path, monkeypatch):
     for i in range(10):
         b.memory.append(([1, 0, i / 10], (np.array([i]), np.ones(19)), i, i == 9, False, {}))
     demos.save_demo(b, cfg, demos.demos_dir(cfg))
-    run = SimpleNamespace(memory=SimpleNamespace(batch_size=256), total_samples=0)
+    memory = SimpleNamespace(batch_size=256, driven_steps=lambda: 0,
+                             current_human_count=lambda: memory.human_count)
+    run = SimpleNamespace(memory=memory, total_samples=0)
     route.write_bytes(b"route B")
     assert demos.add_demos_to_memory(run, cfg) == 0
     route.write_bytes(b"route A")
