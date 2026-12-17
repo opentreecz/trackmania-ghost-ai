@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import torch
 from tmrl.custom.custom_memories import MemoryTMLidar, MemoryTMLidarProgress
+from tmrl.memory import Memory
 
 from trackmania_ghost_ai.config import Config, tmrl_interface_name
 from trackmania_ghost_ai.steps import ReplayColumns, StepArrays, concat_rows, mirror_rows
@@ -23,12 +24,14 @@ from trackmania_ghost_ai.steps import ReplayColumns, StepArrays, concat_rows, mi
 logger = logging.getLogger(__name__)
 
 
-class AssistedReplay:
+class AssistedReplay(Memory):
     """Online replay mixed with human and elite laps, and shaped when sampled.
 
     Online replay stays circular; human and elite examples live outside its
     eviction policy. Older checkpoints lack the newer attributes, hence the
-    class-level defaults.
+    class-level defaults. Deriving from TMRL's ``Memory`` lets ``upgrade_memory``
+    turn their plain TMRL memory into this one: Python only switches an
+    object's class between classes built on the same base.
 
     Every sampled row is an ``n_step`` return: the shaped rewards of up to
     ``n_step`` consecutive steps, discounted by ``gamma``, ending early at the
